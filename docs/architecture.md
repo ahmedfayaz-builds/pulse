@@ -13,11 +13,14 @@ crates/
 │       ├── health.rs    # HealthStatus thresholds & verdict builder
 │       ├── report.rs    # CSV, plain-text, and PDF 1.4 vector report generator
 │       └── history.rs   # Persistent recent hosts, theme, and run history
-└── pulse-ui/            # Native Slint 1.9 desktop frontend
-    ├── build.rs         # Compiles ui/app.slint and embeds Windows .ico
+└── pulse-ui/            # Native GPU-rendered Rune desktop frontend (rune + rune-kit-core)
+    ├── build.rs         # Embeds Windows .ico via winresource
     ├── assets/          # pulse.png (window icon) & pulse.ico (Win32 exe icon)
-    ├── ui/app.slint     # Declarative UI, Light/Dark palette, Meter/Graph views
-    └── src/main.rs      # Tokio runtime + Slint event-loop bridge + rfd dialogs
+    └── src/
+        ├── main.rs      # AppSpec, keyboard shortcuts, scenes, headless UI tests
+        ├── state.rs     # AppState, Tokio bridge, history persistence, rfd exports
+        ├── theme.rs     # Neutral graphite/paper tokens, Signal Teal accent, icons
+        └── views.rs     # Top bar, rail, Monitor/Parameters/History/Console views
 ```
 
 ## Pure-Rust `iperf3` Wire Engine (`pulse-core::engine`)
@@ -37,5 +40,5 @@ If a user supplies a custom `iperf3` binary path in the Pro drawer, `run_iperf` 
 ## UI Threading Model
 
 - `tokio::runtime::Runtime` runs all network I/O and timers off the main thread.
-- `AppWindow` callbacks spawn tasks onto the Tokio handle and hold a `CancellationToken` for clean test abort.
-- Telemetry updates marshal back to the Slint UI thread via `slint::invoke_from_event_loop`.
+- View callbacks spawn tasks onto the Tokio handle and hold a `CancellationToken` for clean test abort.
+- Telemetry updates and `rfd` export results marshal back to the Rune UI thread via `AppHandle::update`.
