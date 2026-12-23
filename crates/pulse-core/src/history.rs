@@ -10,6 +10,18 @@ pub struct RunRecord {
     pub avg_mbps: f64,
     pub peak_mbps: f64,
     pub health_label: String,
+    #[serde(default)]
+    pub upload_mbps: Option<f64>,
+    #[serde(default)]
+    pub ping_ms: Option<f64>,
+    #[serde(default)]
+    pub down_loaded_ms: Option<f64>,
+    #[serde(default)]
+    pub up_loaded_ms: Option<f64>,
+}
+
+fn default_server_id() -> String {
+    "cloudflare".into()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -17,6 +29,10 @@ pub struct AppHistory {
     pub last_host: String,
     pub last_port: u16,
     pub dark_mode: bool,
+    #[serde(default)]
+    pub privacy_mode: bool,
+    #[serde(default = "default_server_id")]
+    pub last_server_id: String,
     pub recent_hosts: Vec<String>,
     pub runs: Vec<RunRecord>,
 }
@@ -27,6 +43,8 @@ impl Default for AppHistory {
             last_host: "127.0.0.1".into(),
             last_port: 5201,
             dark_mode: true,
+            privacy_mode: false,
+            last_server_id: default_server_id(),
             recent_hosts: vec!["127.0.0.1".into()],
             runs: Vec::new(),
         }
@@ -34,7 +52,7 @@ impl Default for AppHistory {
 }
 
 impl AppHistory {
-    pub fn storage_path() -> PathBuf {
+    pub fn storage_dir() -> PathBuf {
         #[cfg(windows)]
         let base = std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
@@ -45,7 +63,11 @@ impl AppHistory {
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
             .unwrap_or_else(|| PathBuf::from("."));
 
-        base.join("Pulse").join("history.json")
+        base.join("Pulse")
+    }
+
+    pub fn storage_path() -> PathBuf {
+        Self::storage_dir().join("history.json")
     }
 
     pub fn load() -> Self {

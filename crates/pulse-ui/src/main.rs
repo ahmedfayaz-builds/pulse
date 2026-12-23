@@ -6,16 +6,141 @@ mod theme;
 mod views;
 
 use pulse_core::config::Preset;
+use pulse_core::doctor::{DoctorCheck, DoctorReport, DoctorStatus};
 use pulse_core::health::build_verdict;
 use pulse_core::history::RunRecord;
+use pulse_core::internet::{InternetPhase, NetworkMeta};
 use pulse_core::report::IntervalSample;
 use rune::{App, AppSpec, ColorScheme, Key, KeyEvent, Tx};
-use state::{AppState, NavTab, RunStatus, set_edit};
+use state::{set_edit, AppMode, AppState, NavTab, RunStatus};
+
+fn sample_meta() -> NetworkMeta {
+    NetworkMeta {
+        isp: "Dhiraagu Fiber".into(),
+        asn: "AS7642".into(),
+        location: "Malé, MV".into(),
+        public_ip: "203.0.113.42".into(),
+        colo_code: "SIN".into(),
+        colo_display: "SIN (Singapore, SG)".into(),
+        edge_server: "speed.cloudflare.com (Anycast)".into(),
+        iface_summary: "Ethernet (en0)".into(),
+        iface_type: "Ethernet".into(),
+        vpn_name: String::new(),
+        lan_ip: "192.168.1.24".into(),
+    }
+}
+
+fn seed_complete_internet(s: &mut AppState) {
+    let dl = [
+        180.0_f32, 310.0, 420.0, 468.0, 479.0, 486.0, 491.0, 484.0, 480.0, 482.6,
+    ];
+    let ul = [
+        85.0_f32, 142.0, 178.0, 198.0, 206.0, 211.0, 216.0, 213.0, 212.0, 214.3,
+    ];
+    s.mode = AppMode::Internet;
+    s.status = RunStatus::Complete;
+    s.internet_phase = InternetPhase::Done;
+    s.internet_progress = 1.0;
+    s.net_meta = sample_meta();
+    s.down_mbps = 482.6;
+    s.up_mbps = 214.3;
+    s.live_mbps = 482.6;
+    s.avg_mbps = 482.6;
+    s.peak_mbps = 491.0;
+    s.ping_ms = Some(12.4);
+    s.ping_min_ms = Some(10.8);
+    s.ping_max_ms = Some(16.2);
+    s.jitter_ms = Some(1.4);
+    s.loss_percent = Some(0.0);
+    s.loss_source = Some("ICMP".into());
+    s.down_loaded_ms = Some(18.2);
+    s.up_loaded_ms = Some(24.5);
+    s.down_samples = dl.to_vec();
+    s.up_samples = ul.to_vec();
+    s.sample_labels = (1..=dl.len()).map(|i| format!("{i}.0s")).collect();
+    s.verdict = build_verdict(None, Some(1.4), Some(0.0));
+    s.status_message = s.verdict.summary_line.clone();
+    s.history.runs = vec![
+        RunRecord {
+            timestamp_unix: 1_760_010_000,
+            host: "Cloudflare Anycast".into(),
+            port: 443,
+            protocol: "Internet".into(),
+            avg_mbps: 482.6,
+            peak_mbps: 491.0,
+            health_label: "HEALTHY".into(),
+            upload_mbps: Some(214.3),
+            ping_ms: Some(12.4),
+            down_loaded_ms: Some(18.2),
+            up_loaded_ms: Some(24.5),
+        },
+        RunRecord {
+            timestamp_unix: 1_760_000_000,
+            host: "192.168.1.50".into(),
+            port: 5201,
+            protocol: "TCP".into(),
+            avg_mbps: 936.4,
+            peak_mbps: 951.0,
+            health_label: "HEALTHY".into(),
+            upload_mbps: None,
+            ping_ms: None,
+            down_loaded_ms: None,
+            up_loaded_ms: None,
+        },
+    ];
+    s.logs = vec![
+        "Selected server: Cloudflare Anycast (speed.cloudflare.com)".into(),
+        "Latency: 12.4 ms (min 10.8, max 16.2), jitter 1.4 ms, loss 0.0% (ICMP)".into(),
+        "Download: 482.60 Mbps (480.0 MB, 6 streams)".into(),
+        "Upload: 214.30 Mbps (210.0 MB, 4 streams)".into(),
+    ];
+    s.doctor_report = Some(DoctorReport {
+        ok: true,
+        checks: vec![
+            DoctorCheck {
+                name: "Runtime".into(),
+                status: DoctorStatus::Ok,
+                detail: "Pulse 0.2.0 · windows x86_64".into(),
+            },
+            DoctorCheck {
+                name: "TLS".into(),
+                status: DoctorStatus::Ok,
+                detail: "rustls + webpki-roots bundled".into(),
+            },
+            DoctorCheck {
+                name: "Interface".into(),
+                status: DoctorStatus::Ok,
+                detail: "Ethernet (en0) · LAN 192.168.1.24".into(),
+            },
+            DoctorCheck {
+                name: "DNS".into(),
+                status: DoctorStatus::Ok,
+                detail: "speed.cloudflare.com -> 104.16.132.229 (14 ms)".into(),
+            },
+            DoctorCheck {
+                name: "Endpoint".into(),
+                status: DoctorStatus::Ok,
+                detail: "speed.cloudflare.com HTTP 200 (28 ms)".into(),
+            },
+            DoctorCheck {
+                name: "History".into(),
+                status: DoctorStatus::Ok,
+                detail: "AppData/Local/Pulse/history.json (2 runs)".into(),
+            },
+            DoctorCheck {
+                name: "External iperf3".into(),
+                status: DoctorStatus::Ok,
+                detail: "Not installed (built-in Rust engine active)".into(),
+            },
+        ],
+    });
+}
 
 fn seed_complete_tcp(s: &mut AppState) {
     let vals = [
         412.0_f32, 628.0, 810.0, 892.0, 938.0, 944.0, 951.0, 946.0, 939.0, 942.0,
     ];
+    s.mode = AppMode::Client;
     set_edit(&mut s.host, "192.168.1.50");
     set_edit(&mut s.port, "5201");
     s.active_preset = Some(Preset::MaxSpeed);
@@ -54,6 +179,10 @@ fn seed_complete_tcp(s: &mut AppState) {
             avg_mbps: 936.4,
             peak_mbps: 951.0,
             health_label: "HEALTHY".into(),
+            upload_mbps: None,
+            ping_ms: None,
+            down_loaded_ms: None,
+            up_loaded_ms: None,
         },
         RunRecord {
             timestamp_unix: 1_759_999_000,
@@ -63,6 +192,10 @@ fn seed_complete_tcp(s: &mut AppState) {
             avg_mbps: 9.8,
             peak_mbps: 10.1,
             health_label: "DEGRADED".into(),
+            upload_mbps: None,
+            ping_ms: None,
+            down_loaded_ms: None,
+            up_loaded_ms: None,
         },
     ];
     s.history.recent_hosts = vec![
@@ -116,7 +249,18 @@ fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
             true
         }
         Key::Command('4') => {
+            s.tab = NavTab::Diagnostics;
+            if s.doctor_report.is_none() && !s.doctor_running {
+                s.run_doctor();
+            }
+            true
+        }
+        Key::Command('5') => {
             s.tab = NavTab::Console;
+            true
+        }
+        Key::Command('p') | Key::Command('P') => {
+            s.toggle_privacy();
             true
         }
         _ => false,
@@ -126,10 +270,23 @@ fn on_key(s: &mut AppState, ev: &KeyEvent, tx: &mut Tx) -> bool {
 fn main() {
     let headless = rune::is_headless();
     let spec = AppSpec::<AppState> {
-        min_size: Some((960.0, 640.0)),
+        min_size: Some((980.0, 640.0)),
         on_key: Some(on_key),
         scenes: &[
             ("idle", |_: &mut AppState| {}),
+            ("internet", seed_complete_internet),
+            ("internet-graph", |s: &mut AppState| {
+                seed_complete_internet(s);
+                s.graph_mode = true;
+            }),
+            ("internet-privacy", |s: &mut AppState| {
+                seed_complete_internet(s);
+                s.privacy_mode = true;
+            }),
+            ("diagnostics", |s: &mut AppState| {
+                seed_complete_internet(s);
+                s.tab = NavTab::Diagnostics;
+            }),
             ("complete", seed_complete_tcp),
             ("graph", |s: &mut AppState| {
                 seed_complete_tcp(s);
@@ -153,22 +310,18 @@ fn main() {
                 s.tab = NavTab::Parameters;
             }),
             ("history", |s: &mut AppState| {
-                seed_complete_tcp(s);
+                seed_complete_internet(s);
                 s.tab = NavTab::History;
             }),
             ("error", |s: &mut AppState| {
+                s.mode = AppMode::Client;
                 s.status = RunStatus::Error;
                 s.error_banner =
                     Some("Connection timed out reaching 192.168.1.50:5201".into());
                 s.status_message = "Check target IP and server listener".into();
             }),
         ],
-        ..AppSpec::new(
-            "Pulse",
-            (1160.0, 760.0),
-            || AppState::new(false),
-            views::view,
-        )
+        ..AppSpec::new("Pulse", (1160.0, 760.0), || AppState::new(false), views::view)
     };
 
     let mut app = App::new(spec);
@@ -176,6 +329,9 @@ fn main() {
     app = app.init(move || {
         let mut s = AppState::new(!headless);
         s.app_handle = Some(handle.clone());
+        if !headless {
+            s.spawn_startup_tasks();
+        }
         s
     });
     if !headless {
@@ -195,7 +351,7 @@ mod tests {
     use rune::{Env, Runtime};
 
     #[test]
-    fn switching_tabs_and_stage_mode_updates_state() {
+    fn switching_tabs_modes_and_privacy_updates_state() {
         let mut rt = Runtime::new(
             AppState::new(false),
             views::view,
@@ -206,8 +362,14 @@ mod tests {
             },
         );
         rt.frame(0.0);
+        assert_eq!(rt.state.mode, AppMode::Internet);
         assert_eq!(rt.state.tab, NavTab::Monitor);
-        assert!(!rt.state.graph_mode);
+
+        let (dx, dy) = rt.find("nav-diagnostics").unwrap();
+        rt.pointer_down(dx, dy);
+        rt.pointer_up(dx, dy);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.state.tab, NavTab::Diagnostics);
 
         let (px, py) = rt.find("nav-parameters").unwrap();
         rt.pointer_down(px, py);
@@ -215,6 +377,7 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.tab, NavTab::Parameters);
 
+        rt.state.mode = AppMode::Client;
         let (mx, my) = rt.find("nav-monitor").unwrap();
         rt.pointer_down(mx, my);
         rt.pointer_up(mx, my);
@@ -227,6 +390,11 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.state.active_preset, Some(Preset::VoipGaming));
         assert_eq!(rt.state.protocol_idx, 1);
+
+        assert!(!rt.state.privacy_mode);
+        rt.state.toggle_privacy();
+        assert!(rt.state.privacy_mode);
+        assert!(rt.state.telemetry_summary_line().contains("redacted"));
     }
 
     #[test]
@@ -240,6 +408,7 @@ mod tests {
                 scale: 1.0,
             },
         );
+        rt.state.mode = AppMode::Client;
         set_edit(&mut rt.state.host, "   ");
         rt.frame(0.0);
         let cfg = rt.state.build_config();

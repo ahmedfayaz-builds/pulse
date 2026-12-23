@@ -3,19 +3,22 @@
 use std::f32::consts::PI;
 
 use pulse_core::config::Preset;
+use pulse_core::doctor::DoctorStatus;
 use pulse_core::health::HealthStatus;
+use pulse_core::internet::{InternetPhase, SIZE_PRESETS};
 use rune::{
-    Color, Cx, El, Icon, LineCap, Path, ScrollSpec, Shape, TextStyle, Tx, canvas, col, el,
-    hairline, icon, row, spacer, text,
+    canvas, col, el, hairline, icon, row, spacer, text, Color, Cx, El, Icon, LineCap, Path,
+    ScrollSpec, Shape, TextStyle, Tx,
 };
 use rune_kit_core::{
-    Button, ButtonSkin, ButtonVariant, Callout, ControlSize, Field, IconButton, IconButtonVariant,
-    Kit, LineChart, SegmentedControl, Select, SelectAppearance, Switch, TextInput, root,
+    root, Button, ButtonSkin, ButtonVariant, Callout, ControlSize, Field, IconButton,
+    IconButtonVariant, Kit, LineChart, SegmentedControl, Select, SelectAppearance, Switch,
+    TextInput,
 };
 
 use crate::state::{
-    AppState, CONGESTION_ALGOS, DIRECTIONS, NavTab, PROTOCOLS, RunStatus, STOP_MODES,
-    readiness_labels,
+    readiness_labels, AppMode, AppState, NavTab, RunStatus, CONGESTION_ALGOS, DIRECTIONS,
+    PROTOCOLS, STOP_MODES,
 };
 use crate::theme::{self, Colors};
 
@@ -86,7 +89,7 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
         .h_full()
         .min_h(0.0)
         .fill(c.page_bg)
-        .child(top_bar(s, &k, c, dark))
+        .child(top_bar(s, &k, c, dark, &mut layer))
         .child(hairline(c.hairline).w_full())
         .child(
             row()
@@ -102,9 +105,13 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
     root(body, layer)
 }
 
-fn top_bar(s: &AppState, k: &Kit, c: Colors, dark: bool) -> El {
+fn top_bar(s: &AppState, k: &Kit, c: Colors, dark: bool, layer: &mut Vec<El>) -> El {
     let active = s.status.is_active();
-    let mode_idx = usize::from(s.is_server);
+    let st = if active {
+        rune_kit_core::State::Disabled
+    } else {
+        rune_kit_core::State::Rest
+    };
 
     let brand = row()
         .key("brand")
@@ -118,51 +125,100 @@ fn top_bar(s: &AppState, k: &Kit, c: Colors, dark: bool) -> El {
                 .single_line(),
         );
 
-    let mode_toggle = SegmentedControl::new(&["Client", "Server"], Some(mode_idx))
+    let mode_toggle = SegmentedControl::new(&["Internet", "Client", "Server"], Some(s.mode.index()))
         .key("mode-toggle")
         .label("Operating mode")
-        .width(Some(140.0))
+        .width(Some(216.0))
         .flat()
-        .segment_state(0, if active { rune_kit_core::State::Disabled } else { rune_kit_core::State::Rest })
-        .segment_state(1, if active { rune_kit_core::State::Disabled } else { rune_kit_core::State::Rest })
+        .segment_state(0, st)
+        .segment_state(1, st)
+        .segment_state(2, st)
         .on_pick(|s: &mut AppState, i, _| {
             if !s.status.is_active() {
-                s.is_server = i == 1;
+                s.mode = AppMode::from_index(i);
+                s.select_open = None;
+                s.error_banner = None;
             }
         })
         .build(k);
 
-    let host_input = TextInput::new(&s.host)
-        .label("Target host")
-        .placeholder("Host or IP")
-        .width(Some(184.0))
-        .height(32.0)
-        .state(if s.is_server || active {
-            rune_kit_core::State::Disabled
-        } else {
-            rune_kit_core::State::Rest
-        })
-        .on_edit(|s: &mut AppState| &mut s.host)
-        .on_submit(|s: &mut AppState, tx: &mut Tx| s.start_or_stop(tx))
-        .build(k);
+    let center_controls = if s.mode == AppMode::Internet {
+        let server_labels: Vec<String> = s
+            .servers
+            .iter()
+            .take(40)
+            .map(|srv| srv.display_label())
+            .collect();
+        let current_label = s.selected_server().display_label();
+        let server_sel = Select::new("server-select", &server_labels)
+            .appearance(SelectAppearance::Field)
+            .fill()
+            .max_height(320.0)
+            .label("Speed test server")
+            .current(Some(current_label.as_str()))
+            .open(s.select_open == Some("server"))
+            .state(st)
+            .on_toggle(|s: &mut AppState| {
+                s.select_open = if s.select_open == Some("server") {
+                    None
+                } else {
+                    Some("server")
+                };
+            })
+            .on_close(|s: &mut AppState| s.select_open = None)
+            .on_choose(|s: &mut AppState, val: &str, _| {
+                if let Some(i) = s
+                    .servers
+                    .iter()
+                    .position(|srv| srv.display_label() == val)
+                {
+                    s.select_server(i);
+                }
+                s.select_open = None;
+            })
+            .build(k, layer);
 
-    let port_input = TextInput::new(&s.port)
-        .label("Port")
-        .placeholder("5201")
-        .width(Some(72.0))
-        .height(32.0)
-        .state(if active {
-            rune_kit_core::State::Disabled
-        } else {
-            rune_kit_core::State::Rest
-        })
-        .on_edit(|s: &mut AppState| &mut s.port)
-        .on_submit(|s: &mut AppState, tx: &mut Tx| s.start_or_stop(tx))
-        .build(k);
+        row()
+            .center_y()
+            .gap(8.0)
+            .child(mode_toggle)
+            .child(el().w(248.0).child(server_sel))
+    } else {
+        let host_input = TextInput::new(&s.host)
+            .label("Target host")
+            .placeholder("Host or IP")
+            .width(Some(176.0))
+            .height(32.0)
+            .state(if s.mode == AppMode::Server || active {
+                rune_kit_core::State::Disabled
+            } else {
+                rune_kit_core::State::Rest
+            })
+            .on_edit(|s: &mut AppState| &mut s.host)
+            .on_submit(|s: &mut AppState, tx: &mut Tx| s.start_or_stop(tx))
+            .build(k);
+
+        let port_input = TextInput::new(&s.port)
+            .label("Port")
+            .placeholder("5201")
+            .width(Some(68.0))
+            .height(32.0)
+            .state(st)
+            .on_edit(|s: &mut AppState| &mut s.port)
+            .on_submit(|s: &mut AppState, tx: &mut Tx| s.start_or_stop(tx))
+            .build(k);
+
+        row()
+            .center_y()
+            .gap(8.0)
+            .child(mode_toggle)
+            .child(host_input)
+            .child(port_input)
+    };
 
     let cta_label = if active {
         "Stop"
-    } else if s.is_server {
+    } else if s.mode == AppMode::Server {
         "Start listener"
     } else {
         "Start test"
@@ -186,6 +242,27 @@ fn top_bar(s: &AppState, k: &Kit, c: Colors, dark: bool) -> El {
         .on_press(|s: &mut AppState, tx: &mut Tx| s.start_or_stop(tx))
         .build(k);
 
+    let privacy_btn = IconButton::new(if s.privacy_mode {
+        &theme::EYE_OFF
+    } else {
+        &theme::EYE
+    })
+    .variant(IconButtonVariant::Outline)
+    .control_size(ControlSize::ExtraLarge)
+    .pressed(s.privacy_mode)
+    .label(if s.privacy_mode {
+        "Disable privacy mode"
+    } else {
+        "Enable privacy mode"
+    })
+    .help(if s.privacy_mode {
+        "Privacy mode on (click to show IP/ISP)"
+    } else {
+        "Privacy mode (redact IP, ISP, location)"
+    })
+    .on_press(|s: &mut AppState| s.toggle_privacy())
+    .build(k);
+
     let theme_btn = IconButton::new(if dark { &theme::SUN } else { &theme::MOON })
         .variant(IconButtonVariant::Outline)
         .control_size(ControlSize::ExtraLarge)
@@ -208,16 +285,16 @@ fn top_bar(s: &AppState, k: &Kit, c: Colors, dark: bool) -> El {
         .fill(c.rail_bg)
         .child(brand)
         .child(spacer())
+        .child(center_controls)
+        .child(spacer())
         .child(
             row()
                 .center_y()
                 .gap(8.0)
-                .child(mode_toggle)
-                .child(host_input)
-                .child(port_input),
+                .child(cta)
+                .child(privacy_btn)
+                .child(theme_btn),
         )
-        .child(spacer())
-        .child(row().center_y().gap(8.0).child(cta).child(theme_btn))
 }
 
 fn sidebar(s: &AppState, k: &Kit, c: Colors) -> El {
@@ -256,6 +333,16 @@ fn sidebar(s: &AppState, k: &Kit, c: Colors) -> El {
             NavTab::History,
         ))
         .child(nav_row(
+            "nav-diagnostics",
+            &theme::SHIELD_CHECK,
+            "Diagnostics",
+            None,
+            s.tab == NavTab::Diagnostics,
+            k,
+            c,
+            NavTab::Diagnostics,
+        ))
+        .child(nav_row(
             "nav-console",
             &theme::TERMINAL,
             "Console",
@@ -277,54 +364,85 @@ fn sidebar(s: &AppState, k: &Kit, c: Colors) -> El {
         .fill(c.rail_bg)
         .child(nav_section);
 
-    if !s.is_server {
-        rail = rail
-            .child(el().h(24.0))
-            .child(
-                text("Presets")
-                    .font(ui_style(k, 12.0, 500.0))
-                    .color(c.text_muted)
-                    .px(8.0)
-                    .pb(8.0),
-            )
-            .child(
-                col()
-                    .w_full()
-                    .gap(4.0)
-                    .child(preset_row(
-                        "preset-max",
-                        &theme::BOLT,
-                        "Max speed",
-                        "TCP · 4 streams · 10s",
-                        s.active_preset == Some(Preset::MaxSpeed),
-                        s.status.is_active(),
-                        k,
-                        c,
-                        Preset::MaxSpeed,
-                    ))
-                    .child(preset_row(
-                        "preset-voip",
-                        &theme::WAVE,
-                        "VoIP & gaming",
-                        "UDP · 10 Mbps · bidir",
-                        s.active_preset == Some(Preset::VoipGaming),
-                        s.status.is_active(),
-                        k,
-                        c,
-                        Preset::VoipGaming,
-                    ))
-                    .child(preset_row(
-                        "preset-wifi",
-                        &theme::WIFI,
-                        "Wi-Fi roaming",
-                        "TCP · 1 stream · 30s",
-                        s.active_preset == Some(Preset::WifiRoaming),
-                        s.status.is_active(),
-                        k,
-                        c,
-                        Preset::WifiRoaming,
-                    )),
-            );
+    match s.mode {
+        AppMode::Internet => {
+            let mut list = col().w_full().gap(4.0);
+            let icons = [&theme::BOLT, &theme::WAVE, &theme::WIFI];
+            let keys = ["internet-quick", "internet-std", "internet-ext"];
+            for (i, p) in SIZE_PRESETS.iter().enumerate() {
+                list = list.child(internet_preset_row(
+                    keys[i],
+                    icons[i],
+                    p.label,
+                    p.detail,
+                    s.internet_preset_idx == i,
+                    s.status.is_active(),
+                    k,
+                    c,
+                    i,
+                ));
+            }
+            rail = rail
+                .child(el().h(24.0))
+                .child(
+                    text("Presets")
+                        .font(ui_style(k, 12.0, 500.0))
+                        .color(c.text_muted)
+                        .px(8.0)
+                        .pb(8.0),
+                )
+                .child(list);
+        }
+        AppMode::Client => {
+            rail = rail
+                .child(el().h(24.0))
+                .child(
+                    text("Presets")
+                        .font(ui_style(k, 12.0, 500.0))
+                        .color(c.text_muted)
+                        .px(8.0)
+                        .pb(8.0),
+                )
+                .child(
+                    col()
+                        .w_full()
+                        .gap(4.0)
+                        .child(preset_row(
+                            "preset-max",
+                            &theme::BOLT,
+                            "Max speed",
+                            "TCP · 4 streams · 10s",
+                            s.active_preset == Some(Preset::MaxSpeed),
+                            s.status.is_active(),
+                            k,
+                            c,
+                            Preset::MaxSpeed,
+                        ))
+                        .child(preset_row(
+                            "preset-voip",
+                            &theme::WAVE,
+                            "VoIP & gaming",
+                            "UDP · 10 Mbps · bidir",
+                            s.active_preset == Some(Preset::VoipGaming),
+                            s.status.is_active(),
+                            k,
+                            c,
+                            Preset::VoipGaming,
+                        ))
+                        .child(preset_row(
+                            "preset-wifi",
+                            &theme::WIFI,
+                            "Wi-Fi roaming",
+                            "TCP · 1 stream · 30s",
+                            s.active_preset == Some(Preset::WifiRoaming),
+                            s.status.is_active(),
+                            k,
+                            c,
+                            Preset::WifiRoaming,
+                        )),
+                );
+        }
+        AppMode::Server => {}
     }
 
     let can_export = s.last_report.is_some();
@@ -392,15 +510,35 @@ fn nav_row(
         .gap(8.0)
         .center_y()
         .radius(8.0)
-        .fill(if active { c.raised_bg } else { Color::TRANSPARENT })
-        .hover_fill(if active { c.raised_bg } else { c.text.alpha(0.05) })
+        .fill(if active {
+            c.raised_bg
+        } else {
+            Color::TRANSPARENT
+        })
+        .hover_fill(if active {
+            c.raised_bg
+        } else {
+            c.text.alpha(0.05)
+        })
         .cursor(rune::Cursor::Pointer)
         .on_press(move |s: &mut AppState| {
             s.tab = target;
             s.select_open = None;
+            if target == NavTab::Diagnostics && s.doctor_report.is_none() && !s.doctor_running {
+                s.run_doctor();
+            }
         })
-        .child(el().size(18.0, 18.0).center().child(icon(ic, 16.0).color(if active { c.accent } else { c.text_muted })))
-        .child(text(label).font(ui_style(k, 14.0, if active { 500.0 } else { 400.0 })).color(fg).single_line());
+        .child(
+            el().size(18.0, 18.0)
+                .center()
+                .child(icon(ic, 16.0).color(if active { c.accent } else { c.text_muted })),
+        )
+        .child(
+            text(label)
+                .font(ui_style(k, 14.0, if active { 500.0 } else { 400.0 }))
+                .color(fg)
+                .single_line(),
+        );
 
     if active {
         r = r.border(1.0, c.hairline_strong);
@@ -411,6 +549,28 @@ fn nav_row(
             .child(text(n).font(mono_style(k, 12.0)).color(c.text_muted));
     }
     r
+}
+
+#[allow(clippy::too_many_arguments)]
+fn internet_preset_row(
+    key: &'static str,
+    ic: &'static Icon,
+    title: &'static str,
+    detail: &'static str,
+    active: bool,
+    disabled: bool,
+    k: &Kit,
+    c: Colors,
+    idx: usize,
+) -> El {
+    let mut row_el = selectable_preset_shell(key, ic, title, detail, active, disabled, k, c);
+    if !disabled {
+        row_el = row_el.on_press(move |s: &mut AppState| {
+            s.apply_internet_preset(idx);
+            s.tab = NavTab::Monitor;
+        });
+    }
+    row_el
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -425,6 +585,27 @@ fn preset_row(
     c: Colors,
     preset: Preset,
 ) -> El {
+    let mut row_el = selectable_preset_shell(key, ic, title, detail, active, disabled, k, c);
+    if !disabled {
+        row_el = row_el.on_press(move |s: &mut AppState| {
+            s.apply_preset(preset);
+            s.tab = NavTab::Monitor;
+        });
+    }
+    row_el
+}
+
+#[allow(clippy::too_many_arguments)]
+fn selectable_preset_shell(
+    key: &'static str,
+    ic: &'static Icon,
+    title: &'static str,
+    detail: &'static str,
+    active: bool,
+    disabled: bool,
+    k: &Kit,
+    c: Colors,
+) -> El {
     let mut row_el = row()
         .key(key)
         .role("button")
@@ -437,7 +618,11 @@ fn preset_row(
         .gap(8.0)
         .items_start()
         .radius(8.0)
-        .fill(if active { c.raised_bg } else { Color::TRANSPARENT })
+        .fill(if active {
+            c.raised_bg
+        } else {
+            Color::TRANSPARENT
+        })
         .hover_fill(if disabled {
             Color::TRANSPARENT
         } else if active {
@@ -450,7 +635,11 @@ fn preset_row(
         } else {
             rune::Cursor::Pointer
         })
-        .child(el().size(18.0, 20.0).center().child(icon(ic, 16.0).color(if active { c.accent } else { c.text_muted })))
+        .child(
+            el().size(18.0, 20.0)
+                .center()
+                .child(icon(ic, 16.0).color(if active { c.accent } else { c.text_muted })),
+        )
         .child(
             col()
                 .gap(2.0)
@@ -473,12 +662,6 @@ fn preset_row(
     if active {
         row_el = row_el.border(1.0, c.hairline_strong);
     }
-    if !disabled {
-        row_el = row_el.on_press(move |s: &mut AppState| {
-            s.apply_preset(preset);
-            s.tab = NavTab::Monitor;
-        });
-    }
     row_el
 }
 
@@ -487,6 +670,7 @@ fn main_content(s: &AppState, k: &Kit, c: Colors, layer: &mut Vec<El>) -> El {
         NavTab::Monitor => monitor_view(s, k, c),
         NavTab::Parameters => parameters_view(s, k, c, layer),
         NavTab::History => history_view(s, k, c),
+        NavTab::Diagnostics => diagnostics_view(s, k, c),
         NavTab::Console => console_view(s, k, c),
     };
 
@@ -512,7 +696,12 @@ fn monitor_view(s: &AppState, k: &Kit, c: Colors) -> El {
         RunStatus::Idle => c.text_muted,
     };
 
-    // Signature telemetry strip + view mode toggle
+    let status_text = if s.mode == AppMode::Internet && s.status == RunStatus::Running {
+        s.internet_phase.label()
+    } else {
+        s.status.label()
+    };
+
     let strip = row()
         .key("telemetry-strip")
         .w_full()
@@ -527,7 +716,7 @@ fn monitor_view(s: &AppState, k: &Kit, c: Colors) -> El {
                 .min_w(0.0)
                 .child(el().size(8.0, 8.0).radius(4.0).fill(status_dot_color))
                 .child(
-                    text(s.status.label())
+                    text(status_text)
                         .font(ui_style(k, 13.0, 500.0))
                         .color(c.text)
                         .single_line(),
@@ -558,7 +747,11 @@ fn monitor_view(s: &AppState, k: &Kit, c: Colors) -> El {
         meter_stage(s, k, c)
     };
 
-    let metrics_strip = unified_metrics_strip(s, k, c);
+    let metrics_strip = if s.mode == AppMode::Internet {
+        internet_metrics_strip(s, k, c)
+    } else {
+        unified_metrics_strip(s, k, c)
+    };
 
     let mut page = col()
         .key("monitor-view")
@@ -578,7 +771,20 @@ fn monitor_view(s: &AppState, k: &Kit, c: Colors) -> El {
                 .build(k),
         );
     } else if s.live_mbps > 0.0 || s.last_report.is_some() {
-        let (stream, calls, gaming) = readiness_labels(s.live_mbps, s.jitter_ms, s.loss_percent);
+        let speed = if s.mode == AppMode::Internet {
+            s.down_mbps.max(s.live_mbps)
+        } else {
+            s.live_mbps
+        };
+        let (stream, calls, gaming) = readiness_labels(speed, s.jitter_ms, s.loss_percent);
+        let summary = if s.mode == AppMode::Internet {
+            format!(
+                "4K stream: {stream}   ·   Calls: {calls}   ·   Gaming: {gaming}   ·   Bufferbloat: {}",
+                s.bufferbloat()
+            )
+        } else {
+            format!("4K stream: {stream}   ·   Calls: {calls}   ·   Gaming: {gaming}")
+        };
         page = page.child(
             row()
                 .key("readiness-line")
@@ -586,11 +792,9 @@ fn monitor_view(s: &AppState, k: &Kit, c: Colors) -> El {
                 .center_y()
                 .gap(16.0)
                 .child(
-                    text(format!(
-                        "4K stream: {stream}   ·   Calls: {calls}   ·   Gaming: {gaming}"
-                    ))
-                    .font(tabular(ui_style(k, 13.0, 400.0)))
-                    .color(c.text_secondary),
+                    text(summary)
+                        .font(tabular(ui_style(k, 13.0, 400.0)))
+                        .color(c.text_secondary),
                 ),
         );
     }
@@ -600,7 +804,16 @@ fn monitor_view(s: &AppState, k: &Kit, c: Colors) -> El {
 
 fn meter_stage(s: &AppState, k: &Kit, c: Colors) -> El {
     let gauge_size = 272.0;
-    let dial = build_dial_shape(gauge_size, s.live_mbps, c);
+    let display_mbps = if s.mode == AppMode::Internet {
+        if s.internet_phase == InternetPhase::Upload {
+            s.up_mbps
+        } else {
+            s.down_mbps.max(s.live_mbps)
+        }
+    } else {
+        s.live_mbps
+    };
+    let dial = build_dial_shape(gauge_size, display_mbps, c);
 
     let readout = col()
         .key("meter-readout")
@@ -613,7 +826,7 @@ fn meter_stage(s: &AppState, k: &Kit, c: Colors) -> El {
                 .color(c.text_muted),
         )
         .child(
-            text(format!("{:.1}", s.live_mbps))
+            text(format!("{display_mbps:.1}"))
                 .font(metric_num_style(k, 52.0))
                 .color(c.text),
         )
@@ -641,7 +854,7 @@ fn meter_stage(s: &AppState, k: &Kit, c: Colors) -> El {
         (verdict_sentence_label(s.verdict.overall), color)
     };
 
-    col()
+    let mut stage = col()
         .key("meter-stage")
         .w_full()
         .grow(1.0)
@@ -669,10 +882,40 @@ fn meter_stage(s: &AppState, k: &Kit, c: Colors) -> El {
                         .font(ui_style(k, 13.0, 400.0))
                         .color(c.text_secondary),
                 ),
-        )
+        );
+
+    if s.mode == AppMode::Internet && s.status == RunStatus::Running {
+        let bar_w = 240.0;
+        let fill_w = (bar_w * s.internet_progress.clamp(0.02, 1.0)).max(4.0);
+        stage = stage.child(
+            el().w(bar_w)
+                .h(3.0)
+                .radius(2.0)
+                .fill(c.track)
+                .child(el().w(fill_w).h(3.0).radius(2.0).fill(c.accent)),
+        );
+    }
+
+    stage
 }
 
 fn graph_stage(s: &AppState, k: &Kit, c: Colors) -> El {
+    let (title, live_val, count, is_empty) = if s.mode == AppMode::Internet {
+        (
+            "Internet throughput".to_string(),
+            format!("{:.1} down · {:.1} up Mbps", s.down_mbps, s.up_mbps),
+            s.down_samples.len().max(s.up_samples.len()),
+            s.down_samples.is_empty() && s.up_samples.is_empty(),
+        )
+    } else {
+        (
+            format!("{} throughput", s.direction_label()),
+            format!("{:.1} Mbps", s.live_mbps),
+            s.samples_mbps.len(),
+            s.samples_mbps.is_empty(),
+        )
+    };
+
     let header = row()
         .w_full()
         .center_y()
@@ -681,24 +924,16 @@ fn graph_stage(s: &AppState, k: &Kit, c: Colors) -> El {
             row()
                 .center_y()
                 .gap(8.0)
-                .child(
-                    text(format!("{} throughput", s.direction_label()))
-                        .font(ui_style(k, 14.0, 500.0))
-                        .color(c.text),
-                )
-                .child(
-                    text(format!("{:.1} Mbps", s.live_mbps))
-                        .font(mono_style(k, 13.0))
-                        .color(c.accent),
-                ),
+                .child(text(title).font(ui_style(k, 14.0, 500.0)).color(c.text))
+                .child(text(live_val).font(mono_style(k, 13.0)).color(c.accent)),
         )
         .child(
-            text(format!("{} samples", s.samples_mbps.len()))
+            text(format!("{count} samples"))
                 .font(mono_style(k, 12.0))
                 .color(c.text_muted),
         );
 
-    let plot = if s.samples_mbps.is_empty() {
+    let plot = if is_empty {
         col()
             .w_full()
             .grow(1.0)
@@ -711,6 +946,28 @@ fn graph_stage(s: &AppState, k: &Kit, c: Colors) -> El {
                     .font(ui_style(k, 14.0, 400.0))
                     .color(c.text_muted),
             )
+    } else if s.mode == AppMode::Internet {
+        let len = s.down_samples.len().max(s.up_samples.len());
+        let labels: Vec<String> = if s.sample_labels.len() >= len {
+            s.sample_labels[..len].to_vec()
+        } else {
+            (1..=len).map(|i| format!("{:.1}s", i as f32 * 0.12)).collect()
+        };
+        let mut chart = LineChart::new("internet-chart")
+            .label("Download and upload throughput over time")
+            .labels(labels)
+            .height(268.0)
+            .line_width(2.0)
+            .format(|v| format!("{v:.0} Mbps"))
+            .hovered(s.chart_hover)
+            .on_hover(|s: &mut AppState, i| s.chart_hover = i);
+        if !s.down_samples.is_empty() {
+            chart = chart.series_colored("Download", s.down_samples.clone(), c.accent);
+        }
+        if !s.up_samples.is_empty() {
+            chart = chart.series_colored("Upload", s.up_samples.clone(), c.text_secondary);
+        }
+        chart.build(k)
     } else {
         LineChart::new("throughput-chart")
             .label("Live throughput over time")
@@ -762,7 +1019,6 @@ fn build_dial_shape(size: f32, mbps: f64, c: Colors) -> Shape {
         .view_box(size, size)
         .stroke_path(&arc_path(1.0), 8.0, LineCap::Round, c.track);
 
-    // 25 calibrated tick marks (every 4th mark longer)
     for i in 0..=24 {
         let frac = i as f32 / 24.0;
         let deg = start_deg + frac * span_deg;
@@ -781,6 +1037,56 @@ fn build_dial_shape(size: f32, mbps: f64, c: Colors) -> Shape {
     }
 
     shape
+}
+
+fn internet_metrics_strip(s: &AppState, k: &Kit, c: Colors) -> El {
+    let dl_val = if s.down_mbps > 0.0 {
+        format!("{:.1} Mbps", s.down_mbps)
+    } else {
+        "—".into()
+    };
+    let dl_sub = match s.down_loaded_ms {
+        Some(ms) => format!("Loaded {ms:.1} ms"),
+        None => "Idle download".into(),
+    };
+
+    let ul_val = if s.up_mbps > 0.0 {
+        format!("{:.1} Mbps", s.up_mbps)
+    } else {
+        "—".into()
+    };
+    let ul_sub = match s.up_loaded_ms {
+        Some(ms) => format!("Loaded {ms:.1} ms"),
+        None => "Idle upload".into(),
+    };
+
+    let ping_val = s.ping_ms.map_or("—".into(), |v| format!("{v:.1} ms"));
+    let ping_sub = match (s.ping_min_ms, s.ping_max_ms) {
+        (Some(mn), Some(mx)) => format!("Min–max {mn:.0}–{mx:.0} ms"),
+        _ => "Idle median RTT".into(),
+    };
+
+    let jit_val = s.jitter_ms.map_or("—".into(), |v| format!("{v:.1} ms"));
+    let loss_sub = match (s.loss_percent, s.loss_source.as_deref()) {
+        (Some(l), Some(src)) => format!("Loss {l:.1}% ({src})"),
+        (Some(l), None) => format!("Loss {l:.1}%"),
+        _ => "Packet loss".into(),
+    };
+
+    row()
+        .key("metrics-strip")
+        .w_full()
+        .h(96.0)
+        .radius(12.0)
+        .fill(c.card_bg)
+        .border(1.0, c.hairline)
+        .child(metric_cell("Download", &dl_val, &dl_sub, k, c))
+        .child(el().w(1.0).h_full().fill(c.hairline))
+        .child(metric_cell("Upload", &ul_val, &ul_sub, k, c))
+        .child(el().w(1.0).h_full().fill(c.hairline))
+        .child(metric_cell("Latency", &ping_val, &ping_sub, k, c))
+        .child(el().w(1.0).h_full().fill(c.hairline))
+        .child(metric_cell("Jitter", &jit_val, &loss_sub, k, c))
 }
 
 fn unified_metrics_strip(s: &AppState, k: &Kit, c: Colors) -> El {
@@ -857,6 +1163,221 @@ fn metric_cell(label: &str, value: &str, caption: &str, k: &Kit, c: Colors) -> E
         )
 }
 
+fn diagnostics_view(s: &AppState, k: &Kit, c: Colors) -> El {
+    let meta = s.visible_meta();
+    let copy_payload = s
+        .doctor_report
+        .as_ref()
+        .map(|r| r.to_text())
+        .unwrap_or_default();
+
+    let profile_card = col()
+        .w_full()
+        .padding(20.0)
+        .gap(12.0)
+        .radius(12.0)
+        .fill(c.card_bg)
+        .border(1.0, c.hairline)
+        .child(
+            text("Connection profile")
+                .font(ui_style(k, 14.0, 500.0))
+                .color(c.text),
+        )
+        .child(kv_pair("ISP", &meta.isp_display(), "Location", &meta.location, k, c))
+        .child(kv_pair("Public IP", &meta.public_ip, "LAN IP", &meta.lan_ip, k, c))
+        .child(kv_pair(
+            "Interface",
+            &meta.iface_summary,
+            "VPN",
+            if meta.vpn_name.is_empty() {
+                "None"
+            } else {
+                &meta.vpn_name
+            },
+            k,
+            c,
+        ))
+        .child(kv_pair(
+            "Edge node",
+            &meta.colo_display,
+            "Server",
+            &meta.edge_server,
+            k,
+            c,
+        ));
+
+    let checks_card = if s.doctor_running {
+        col()
+            .w_full()
+            .padding(24.0)
+            .center()
+            .radius(12.0)
+            .fill(c.card_bg)
+            .border(1.0, c.hairline)
+            .child(
+                text("Running diagnostics...")
+                    .font(ui_style(k, 14.0, 400.0))
+                    .color(c.text_muted),
+            )
+    } else if let Some(rep) = &s.doctor_report {
+        let mut list = col()
+            .w_full()
+            .radius(12.0)
+            .fill(c.card_bg)
+            .border(1.0, c.hairline);
+        for (i, chk) in rep.checks.iter().enumerate() {
+            if i > 0 {
+                list = list.child(hairline(c.hairline).w_full());
+            }
+            let dot_color = match chk.status {
+                DoctorStatus::Ok => c.positive,
+                DoctorStatus::Warn => c.warning,
+                DoctorStatus::Fail => c.danger,
+                DoctorStatus::Skip => c.text_muted,
+            };
+            list = list.child(
+                row()
+                    .w_full()
+                    .h(40.0)
+                    .px(20.0)
+                    .center_y()
+                    .gap(12.0)
+                    .child(el().size(8.0, 8.0).radius(4.0).fill(dot_color))
+                    .child(
+                        text(chk.name.clone())
+                            .font(ui_style(k, 13.0, 500.0))
+                            .color(c.text)
+                            .w(140.0),
+                    )
+                    .child(
+                        text(chk.status.label())
+                            .font(mono_style(k, 12.0))
+                            .color(dot_color)
+                            .w(56.0),
+                    )
+                    .child(
+                        text(chk.detail.clone())
+                            .font(mono_style(k, 12.0))
+                            .color(c.text_secondary)
+                            .truncate()
+                            .grow(1.0)
+                            .shrink(),
+                    ),
+            );
+        }
+        list
+    } else {
+        col()
+            .w_full()
+            .padding(24.0)
+            .center()
+            .radius(12.0)
+            .fill(c.card_bg)
+            .border(1.0, c.hairline)
+            .child(
+                text("Press Run checks to inspect TLS, DNS, interface, and server reachability")
+                    .font(ui_style(k, 14.0, 400.0))
+                    .color(c.text_muted),
+            )
+    };
+
+    col()
+        .key("diagnostics-view")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(16.0)
+        .child(
+            row()
+                .w_full()
+                .center_y()
+                .justify_between()
+                .child(text("Diagnostics").font(ui_style(k, 20.0, 500.0)).color(c.text))
+                .child(
+                    row()
+                        .gap(8.0)
+                        .child(
+                            Button::new("Copy")
+                                .icon(&theme::COPY)
+                                .variant(ButtonVariant::Outline)
+                                .control_size(ControlSize::Large)
+                                .disabled(s.doctor_report.is_none())
+                                .on_press(move |_: &mut AppState, tx: &mut Tx| {
+                                    tx.copy(&copy_payload);
+                                })
+                                .build(k),
+                        )
+                        .child(
+                            Button::new("Run checks")
+                                .icon(&theme::REFRESH)
+                                .variant(ButtonVariant::Outline)
+                                .control_size(ControlSize::Large)
+                                .disabled(s.doctor_running)
+                                .on_press(|s: &mut AppState| s.run_doctor())
+                                .build(k),
+                        ),
+                ),
+        )
+        .child(
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec { stick_bottom: false })
+                .gap(16.0)
+                .child(profile_card)
+                .child(checks_card),
+        )
+}
+
+fn kv_pair(l_key: &str, l_val: &str, r_key: &str, r_val: &str, k: &Kit, c: Colors) -> El {
+    row()
+        .w_full()
+        .gap(16.0)
+        .child(
+            row()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .gap(8.0)
+                .child(
+                    text(l_key)
+                        .font(ui_style(k, 12.0, 400.0))
+                        .color(c.text_muted)
+                        .w(88.0),
+                )
+                .child(
+                    text(l_val)
+                        .font(mono_style(k, 12.0))
+                        .color(c.text)
+                        .truncate()
+                        .grow(1.0)
+                        .shrink(),
+                ),
+        )
+        .child(
+            row()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0)
+                .gap(8.0)
+                .child(
+                    text(r_key)
+                        .font(ui_style(k, 12.0, 400.0))
+                        .color(c.text_muted)
+                        .w(88.0),
+                )
+                .child(
+                    text(r_val)
+                        .font(mono_style(k, 12.0))
+                        .color(c.text)
+                        .truncate()
+                        .grow(1.0)
+                        .shrink(),
+                ),
+        )
+}
+
 fn parameters_view(s: &AppState, k: &Kit, c: Colors, layer: &mut Vec<El>) -> El {
     let active = s.status.is_active();
     let st = if active {
@@ -864,6 +1385,69 @@ fn parameters_view(s: &AppState, k: &Kit, c: Colors, layer: &mut Vec<El>) -> El 
     } else {
         rune_kit_core::State::Rest
     };
+
+    let internet_card = col()
+        .w_full()
+        .padding(20.0)
+        .gap(16.0)
+        .radius(12.0)
+        .fill(c.card_bg)
+        .border(1.0, c.hairline)
+        .child(
+            text("Internet speed test")
+                .font(ui_style(k, 14.0, 500.0))
+                .color(c.text),
+        )
+        .child(form_pair(
+            Field::new()
+                .label("Phase duration seconds (2–60)")
+                .control(
+                    TextInput::new(&s.internet_duration)
+                        .label("Internet phase duration")
+                        .width(None)
+                        .state(st)
+                        .on_edit(|s: &mut AppState| &mut s.internet_duration)
+                        .build(k),
+                )
+                .build(k),
+            Field::new()
+                .label("Parallel streams (empty = adaptive)")
+                .control(
+                    TextInput::new(&s.internet_streams)
+                        .label("Internet streams")
+                        .placeholder("Auto (2–8)")
+                        .width(None)
+                        .state(st)
+                        .on_edit(|s: &mut AppState| &mut s.internet_streams)
+                        .build(k),
+                )
+                .build(k),
+        ))
+        .child(form_pair(
+            Field::new()
+                .label("Download safety cap MB (10–10000)")
+                .control(
+                    TextInput::new(&s.internet_max_mb)
+                        .label("Safety cap MB")
+                        .width(None)
+                        .state(st)
+                        .on_edit(|s: &mut AppState| &mut s.internet_max_mb)
+                        .build(k),
+                )
+                .build(k),
+            Field::new()
+                .label("Expected edge IATA (optional warning)")
+                .control(
+                    TextInput::new(&s.expected_edge)
+                        .label("Expected edge IATA")
+                        .placeholder("e.g. SIN, BOM, FRA")
+                        .width(None)
+                        .state(st)
+                        .on_edit(|s: &mut AppState| &mut s.expected_edge)
+                        .build(k),
+                )
+                .build(k),
+        ));
 
     let dir_sel = Select::new("direction", &DIRECTIONS)
         .appearance(SelectAppearance::Field)
@@ -974,6 +1558,11 @@ fn parameters_view(s: &AppState, k: &Kit, c: Colors, layer: &mut Vec<El>) -> El 
         .radius(12.0)
         .fill(c.card_bg)
         .border(1.0, c.hairline)
+        .child(
+            text("iPerf3 engine (Client / Server)")
+                .font(ui_style(k, 14.0, 500.0))
+                .color(c.text),
+        )
         .child(form_pair(
             Field::new().label("Direction").control(dir_sel).build(k),
             Field::new().label("Protocol").control(proto_sel).build(k),
@@ -1164,11 +1753,7 @@ fn parameters_view(s: &AppState, k: &Kit, c: Colors, layer: &mut Vec<El>) -> El 
         .grow(1.0)
         .min_h(0.0)
         .gap(16.0)
-        .child(
-            text("Parameters")
-                .font(ui_style(k, 20.0, 500.0))
-                .color(c.text),
-        )
+        .child(text("Parameters").font(ui_style(k, 20.0, 500.0)).color(c.text))
         .child(
             col()
                 .w_full()
@@ -1176,6 +1761,7 @@ fn parameters_view(s: &AppState, k: &Kit, c: Colors, layer: &mut Vec<El>) -> El 
                 .min_h(0.0)
                 .scroll(ScrollSpec { stick_bottom: false })
                 .gap(16.0)
+                .child(internet_card)
                 .child(form_card)
                 .child(cli_bar),
         )
@@ -1194,8 +1780,13 @@ fn history_view(s: &AppState, k: &Kit, c: Colors) -> El {
     for host in &s.history.recent_hosts {
         let host_clone = host.clone();
         let active = s.host.text.trim() == host;
+        let label = if s.privacy_mode {
+            "Redacted"
+        } else {
+            host.as_str()
+        };
         chips = chips.child(
-            Button::new(host.as_str())
+            Button::new(label)
                 .variant(if active {
                     ButtonVariant::Contrast
                 } else {
@@ -1205,6 +1796,7 @@ fn history_view(s: &AppState, k: &Kit, c: Colors) -> El {
                 .on_press(move |s: &mut AppState| {
                     if !s.status.is_active() {
                         crate::state::set_edit(&mut s.host, &host_clone);
+                        s.mode = AppMode::Client;
                         s.tab = NavTab::Monitor;
                     }
                 })
@@ -1231,11 +1823,37 @@ fn history_view(s: &AppState, k: &Kit, c: Colors) -> El {
                 .h(32.0)
                 .px(16.0)
                 .center_y()
-                .child(text("Endpoint").font(ui_style(k, 12.0, 500.0)).color(c.text_muted).grow(2.0).shrink())
-                .child(text("Protocol").font(ui_style(k, 12.0, 500.0)).color(c.text_muted).w(80.0))
-                .child(text("Average").font(ui_style(k, 12.0, 500.0)).color(c.text_muted).w(110.0))
-                .child(text("Peak").font(ui_style(k, 12.0, 500.0)).color(c.text_muted).w(110.0))
-                .child(text("Verdict").font(ui_style(k, 12.0, 500.0)).color(c.text_muted).w(96.0)),
+                .child(
+                    text("Endpoint / Server")
+                        .font(ui_style(k, 12.0, 500.0))
+                        .color(c.text_muted)
+                        .grow(2.0)
+                        .shrink(),
+                )
+                .child(
+                    text("Type")
+                        .font(ui_style(k, 12.0, 500.0))
+                        .color(c.text_muted)
+                        .w(88.0),
+                )
+                .child(
+                    text("Down / Avg")
+                        .font(ui_style(k, 12.0, 500.0))
+                        .color(c.text_muted)
+                        .w(116.0),
+                )
+                .child(
+                    text("Up / Peak")
+                        .font(ui_style(k, 12.0, 500.0))
+                        .color(c.text_muted)
+                        .w(116.0),
+                )
+                .child(
+                    text("Verdict")
+                        .font(ui_style(k, 12.0, 500.0))
+                        .color(c.text_muted)
+                        .w(88.0),
+                ),
         );
         for (i, r) in s.history.runs.iter().enumerate() {
             let verdict_col = match r.health_label.as_str() {
@@ -1244,6 +1862,14 @@ fn history_view(s: &AppState, k: &Kit, c: Colors) -> El {
                 "CRITICAL" => c.danger,
                 _ => c.text_muted,
             };
+            let endpoint = if s.privacy_mode && r.protocol != "Internet" {
+                "Redacted".to_string()
+            } else if r.protocol == "Internet" {
+                r.host.clone()
+            } else {
+                format!("{}:{}", r.host, r.port)
+            };
+            let second_col = r.upload_mbps.unwrap_or(r.peak_mbps);
             list = list.child(hairline(c.hairline).w_full()).child(
                 row()
                     .key(format!("run-{i}"))
@@ -1253,17 +1879,37 @@ fn history_view(s: &AppState, k: &Kit, c: Colors) -> El {
                     .center_y()
                     .hover_fill(c.text.alpha(0.03))
                     .child(
-                        text(format!("{}:{}", r.host, r.port))
+                        text(endpoint)
                             .font(mono_style(k, 13.0))
                             .color(c.text)
                             .truncate()
                             .grow(2.0)
                             .shrink(),
                     )
-                    .child(text(r.protocol.clone()).font(mono_style(k, 12.0)).color(c.text_secondary).w(80.0))
-                    .child(text(format!("{:.1} Mbps", r.avg_mbps)).font(mono_style(k, 13.0)).color(c.text).w(110.0))
-                    .child(text(format!("{:.1} Mbps", r.peak_mbps)).font(mono_style(k, 13.0)).color(c.text_secondary).w(110.0))
-                    .child(text(history_verdict_label(&r.health_label)).font(ui_style(k, 12.0, 500.0)).color(verdict_col).w(96.0)),
+                    .child(
+                        text(r.protocol.clone())
+                            .font(mono_style(k, 12.0))
+                            .color(c.text_secondary)
+                            .w(88.0),
+                    )
+                    .child(
+                        text(format!("{:.1} Mbps", r.avg_mbps))
+                            .font(mono_style(k, 13.0))
+                            .color(c.text)
+                            .w(116.0),
+                    )
+                    .child(
+                        text(format!("{second_col:.1} Mbps"))
+                            .font(mono_style(k, 13.0))
+                            .color(c.text_secondary)
+                            .w(116.0),
+                    )
+                    .child(
+                        text(history_verdict_label(&r.health_label))
+                            .font(ui_style(k, 12.0, 500.0))
+                            .color(verdict_col)
+                            .w(88.0),
+                    ),
             );
         }
         col()
@@ -1300,7 +1946,7 @@ fn history_view(s: &AppState, k: &Kit, c: Colors) -> El {
                 .w_full()
                 .gap(8.0)
                 .child(
-                    text("Recent targets")
+                    text("Recent iPerf3 targets")
                         .font(ui_style(k, 12.0, 500.0))
                         .color(c.text_muted),
                 )

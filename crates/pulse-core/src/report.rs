@@ -1,5 +1,6 @@
 use crate::config::{Direction, Mode, Protocol, TestConfig};
-use crate::health::HealthVerdict;
+use crate::health::{build_verdict, HealthVerdict};
+use crate::internet::{bufferbloat_grade, InternetResult};
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -26,6 +27,10 @@ pub struct SessionReport {
     pub streams: u8,
     pub avg_mbps: f64,
     pub peak_mbps: f64,
+    pub upload_mbps: Option<f64>,
+    pub ping_ms: Option<f64>,
+    pub down_loaded_ms: Option<f64>,
+    pub up_loaded_ms: Option<f64>,
     pub retransmits: Option<u64>,
     pub jitter_ms: Option<f64>,
     pub loss_percent: Option<f64>,
@@ -82,11 +87,69 @@ impl SessionReport {
             streams: cfg.parallel_streams,
             avg_mbps,
             peak_mbps,
+            upload_mbps: None,
+            ping_ms: None,
+            down_loaded_ms: None,
+            up_loaded_ms: None,
             retransmits,
             jitter_ms,
             loss_percent,
             health_label: verdict.overall.label().to_string(),
             health_summary: verdict.summary_line.clone(),
+            samples,
+        }
+    }
+
+    pub fn from_internet_result(res: &InternetResult, privacy: bool) -> Self {
+        let timestamp_unix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let verdict = build_verdict(None, Some(res.jitter_ms), Some(res.packet_loss_pct));
+        let peak_mbps = res
+            .down_samples
+            .iter()
+            .copied()
+            .fold(res.down_mbps, f64::max);
+        let target = if privacy {
+            format!("{} (redacted)", res.server_name)
+        } else {
+            res.server_name.clone()
+        };
+        let samples = res
+            .down_samples
+            .iter()
+            .enumerate()
+            .map(|(i, &mbps)| IntervalSample {
+                start_sec: i as f64 * 0.12,
+                end_sec: (i + 1) as f64 * 0.12,
+                mbps,
+                retransmits: None,
+                jitter_ms: Some(res.jitter_ms),
+                loss_percent: Some(res.packet_loss_pct),
+                omitted: false,
+            })
+            .collect();
+
+        Self {
+            timestamp_unix,
+            target,
+            port: 443,
+            mode_label: "Internet".into(),
+            protocol_label: "HTTPS".into(),
+            direction_label: "Down + Up".into(),
+            streams: res.down_streams as u8,
+            avg_mbps: res.down_mbps,
+            peak_mbps,
+            upload_mbps: Some(res.up_mbps),
+            ping_ms: Some(res.ping_ms),
+            down_loaded_ms: res.down_loaded_ms,
+            up_loaded_ms: res.up_loaded_ms,
+            retransmits: None,
+            jitter_ms: Some(res.jitter_ms),
+            loss_percent: Some(res.packet_loss_pct),
+            health_label: verdict.overall.label().to_string(),
+            health_summary: verdict.summary_line,
             samples,
         }
     }
@@ -123,6 +186,19 @@ impl SessionReport {
         let _ = writeln!(out, "Health Verdict   : {} - {}", self.health_label, self.health_summary);
         let _ = writeln!(out, "Average Speed    : {:.2} Mbps", self.avg_mbps);
         let _ = writeln!(out, "Peak Speed       : {:.2} Mbps", self.peak_mbps);
+        if let Some(up) = self.upload_mbps {
+            let _ = writeln!(out, "Upload Speed     : {up:.2} Mbps");
+        }
+        if let Some(p) = self.ping_ms {
+            let grade = bufferbloat_grade(p, self.down_loaded_ms.or(self.up_loaded_ms));
+            let _ = writeln!(out, "Idle Latency     : {p:.1} ms (Bufferbloat: {grade})");
+        }
+        if let Some(dl) = self.down_loaded_ms {
+            let _ = writeln!(out, "Loaded Down RTT  : {dl:.1} ms");
+        }
+        if let Some(ul) = self.up_loaded_ms {
+            let _ = writeln!(out, "Loaded Up RTT    : {ul:.1} ms");
+        }
         if let Some(r) = self.retransmits {
             let _ = writeln!(out, "TCP Retransmits  : {r}");
         }
@@ -159,12 +235,17 @@ impl SessionReport {
             (true, format!("HEALTH VERDICT: {}", self.health_label)),
             (false, self.health_summary.clone()),
             (false, format!("Average Speed: {:.2} Mbps   |   Peak Speed: {:.2} Mbps", self.avg_mbps, self.peak_mbps)),
-            (false, format!(
-                "Retransmits: {}   |   Jitter: {}   |   Packet Loss: {}",
-                self.retransmits.map(|v| v.to_string()).unwrap_or_else(|| "N/A (UDP)".into()),
-                self.jitter_ms.map(|v| format!("{v:.2} ms")).unwrap_or_else(|| "N/A (TCP)".into()),
-                self.loss_percent.map(|v| format!("{v:.2}%")).unwrap_or_else(|| "N/A (TCP)".into()),
-            )),
+            (false, if let (Some(up), Some(p)) = (self.upload_mbps, self.ping_ms) {
+                let grade = bufferbloat_grade(p, self.down_loaded_ms.or(self.up_loaded_ms));
+                format!("Upload: {up:.2} Mbps   |   Ping: {p:.1} ms   |   Bufferbloat: {grade}")
+            } else {
+                format!(
+                    "Retransmits: {}   |   Jitter: {}   |   Packet Loss: {}",
+                    self.retransmits.map(|v| v.to_string()).unwrap_or_else(|| "N/A (UDP)".into()),
+                    self.jitter_ms.map(|v| format!("{v:.2} ms")).unwrap_or_else(|| "N/A (TCP)".into()),
+                    self.loss_percent.map(|v| format!("{v:.2}%")).unwrap_or_else(|| "N/A (TCP)".into()),
+                )
+            }),
         ];
 
         for (bold, text) in &header_lines {

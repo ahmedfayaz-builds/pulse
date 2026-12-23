@@ -1,47 +1,56 @@
 # Pulse
 
-Standalone desktop network throughput and stability tester written in Rust and Rune.
+Standalone desktop and CLI network speed tester written in Rust and Rune.
 
-Pulse talks the `iperf3` wire protocol out of the box—no Java runtime, no Electron, and no separate `iperf3` binary required. You can run Client-to-Server tests between two Pulse instances or point Pulse at any existing `iperf3` server.
+Pulse supports both one-click **Internet speed tests** (Cloudflare Anycast, Hetzner/OVH mirrors, and cached LibreSpeed servers with bufferbloat and ICMP packet loss) and **LAN / peer-to-peer `iperf3` testing** over the native wire protocol—no Java, Electron, or external `iperf3` binary required.
 
 ## Features
 
-- **Single-binary standalone:** Built-in `tokio` TCP/UDP engine (`pulse-core::engine::run_native`) implementing the `iperf3` control handshake and data streams. Optional external `iperf3` binary override is available in the Pro drawer.
-- **Meter & Graph views:** Switch between a calibrated 240° logarithmic dial and an interactive real-time line chart with hover scrubbing.
-- **Diagnostic presets:**
-  - **Max Speed:** 4 parallel TCP streams, 10s, 2s warm-up omitted (`-O 2`), reverse download (`-R`).
-  - **VoIP / Gaming:** 10 Mbps paced UDP, bidirectional, DSCP `EF`, measures jitter and packet loss.
-  - **Wi-Fi Roaming:** Single TCP stream, 30s at 0.5s sample resolution to spot signal drops while moving.
-- **Plain-English health verdicts:** Translates raw retransmits, jitter, and packet loss into `Healthy` / `Degraded` / `Critical` status and readiness summaries (`4K stream`, `Calls`, `Gaming`).
-- **Session exports:** Export completed runs as a **PDF** report (with embedded vector throughput graph and interval table), **CSV** raw data, or **TXT** summary.
-- **History & themes:** Remembers recent target IPs, past test runs, and Light/Dark mode preference in local app data.
+- **Internet speed test mode:** Adaptive multi-stream download and upload (2–8 streams, steady-state trimmed mean), idle median/min/max latency, jitter, wire-level ICMP packet loss (with HTTP fallback), loaded latency / **bufferbloat grade** (`A+`–`F`), and automatic Cloudflare HTTP 403 fallback to Hetzner Nuremberg.
+- **Server catalog & presets:** Cloudflare Anycast by default, built-in Hetzner/OVH nodes, and cached LibreSpeed server discovery (`servers.json`). Quick (`4s`), Standard (`8s`), and Extended (`12s`) presets with configurable safety transfer caps.
+- **Pure-Rust `iperf3` engine:** Client and Server modes implementing the `iperf3` control handshake and parallel TCP/UDP streams (`pulse-core::engine::run_native`), plus optional external `iperf3` binary override.
+- **Privacy Mode:** Redact ISP, ASN, location, public IP, LAN IP, edge node, and VPN name across the UI, exports, and CLI (`Ctrl/Cmd+P` or `--privacy`).
+- **Diagnostics (`--doctor`):** Checks runtime, bundled TLS (`rustls`), active interface/VPN, DNS, endpoint reachability, history storage, and external `iperf3` availability.
+- **Standalone CLI (`pulse-cli`):** Scriptable speed tests with `--simple`, `--csv`, `--json`, `--server`, `--country`, `--list-servers`, `--expect-edge`, `--privacy`, `--history`, and `--doctor --offline`.
+- **Meter & Graph views:** Switch between a calibrated 240° logarithmic dial and an interactive line chart with hover scrubbing (download and upload series in Internet mode).
+- **Session exports & history:** Export completed runs as **PDF** (with embedded vector throughput graph), **CSV**, or **TXT**. Persists recent hosts, selected server, theme, privacy setting, and past runs locally.
 
 ## Quick Start
 
-1. Download the binary for your OS from [Releases](../../releases).
-2. Run Pulse on one machine in **Server** mode and press **Listen** (default port `5201`).
-3. Run Pulse on a second machine in **Client** mode, enter the server IP, pick a preset, and press **Start Test**.
+1. Download `pulse-*` (desktop) or `pulse-cli-*` (CLI) from [Releases](https://github.com/ahmedfayaz-builds/pulse/releases/latest).
+2. **Internet test:** Open Pulse in **Internet** mode (default), pick a server, choose a preset, and press **Start test**.
+3. **LAN / `iperf3` test:** Run one machine in **Server** mode and press **Start listener** (port `5201`), then run a second machine in **Client** mode targeting that IP.
+
+### CLI Examples
+
+```bash
+pulse-cli
+pulse-cli --preset quick --json --privacy
+pulse-cli --csv --no-save --expect-edge SIN
+pulse-cli --list-servers --country DE
+pulse-cli --doctor --offline --json
+```
 
 ## Building from Source
 
-Requires Rust (recent stable). On Linux, install the runtime libraries used by Rune:
+Requires Rust (recent stable). On Linux, install the graphics/windowing development libraries used by Rune:
 
 ```bash
-sudo apt-get install -y libxkbcommon0 libwayland-client0 libxkbcommon-x11-0 mesa-vulkan-drivers
+sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1 libxkbcommon-dev libwayland-dev pkg-config libgtk-3-dev
 ```
 
-Build and run:
+Build and test:
 
 ```bash
 cargo test --workspace
-cargo build --release -p pulse-ui
+cargo build --release -p pulse-ui -p pulse-cli
 ```
 
-The release binary is written to `target/release/pulse-ui` (`pulse-ui.exe` on Windows).
+Release binaries are written to `target/release/pulse-ui` and `target/release/pulse-cli` (`.exe` on Windows).
 
 ## Documentation
 
-- [Architecture](docs/architecture.md) — Workspace layout, pure-Rust `iperf3` wire state machine, and Rune UI bridge.
+- [Architecture](docs/architecture.md) — Workspace layout, Internet and `iperf3` engines, diagnostics, CLI, and Rune UI bridge.
 - [Protocol & Metrics](docs/protocol-and-metrics.md) — TCP vs UDP metrics, health thresholds, export formats, and local history storage.
 
 ## License

@@ -1,4 +1,4 @@
-//! Application state, configuration mapping, async engine bridge, and history persistence.
+//! Application state, configuration mapping, async engine bridges, and history persistence.
 
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -6,21 +6,55 @@ use std::sync::Arc;
 use pulse_core::config::{
     CongestionAlgo, Direction, Mode, Preset, Protocol, StopCondition, TestConfig,
 };
+use pulse_core::doctor::{run_diagnostics, DoctorReport};
 use pulse_core::engine::run_native;
-use pulse_core::health::{HealthStatus, HealthVerdict, build_verdict};
+use pulse_core::health::{build_verdict, HealthStatus, HealthVerdict};
 use pulse_core::history::{AppHistory, RunRecord};
+use pulse_core::internet::{
+    bufferbloat_grade, fetch_network_meta, run_internet_test, InternetEvent, InternetOptions,
+    InternetPhase, NetworkMeta, SIZE_PRESETS,
+};
 use pulse_core::parser::{IperfEvent, TelemetryMsg};
 use pulse_core::report::{IntervalSample, SessionReport};
 use pulse_core::runner::{resolve_iperf3_binary, run_iperf};
+use pulse_core::servers::{
+    builtin_servers, default_servers_cache_path, load_server_catalog, ServerSpec,
+};
 use rune::{AppHandle, ColorScheme, TextEdit, Tx};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppMode {
+    Internet,
+    Client,
+    Server,
+}
+
+impl AppMode {
+    pub fn index(self) -> usize {
+        match self {
+            Self::Internet => 0,
+            Self::Client => 1,
+            Self::Server => 2,
+        }
+    }
+
+    pub fn from_index(i: usize) -> Self {
+        match i {
+            1 => Self::Client,
+            2 => Self::Server,
+            _ => Self::Internet,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NavTab {
     Monitor,
     Parameters,
     History,
+    Diagnostics,
     Console,
 }
 
@@ -148,11 +182,38 @@ pub struct AppState {
     pub graph_mode: bool,
     pub chart_hover: Option<usize>,
     pub dark_mode: bool,
+    pub privacy_mode: bool,
 
-    pub is_server: bool,
+    pub mode: AppMode,
     pub host: TextEdit,
     pub port: TextEdit,
     pub active_preset: Option<Preset>,
+
+    // Internet speed test state
+    pub servers: Vec<ServerSpec>,
+    pub selected_server_idx: usize,
+    pub internet_preset_idx: usize,
+    pub internet_duration: TextEdit,
+    pub internet_streams: TextEdit,
+    pub internet_max_mb: TextEdit,
+    pub expected_edge: TextEdit,
+    pub net_meta: NetworkMeta,
+    pub internet_phase: InternetPhase,
+    pub internet_progress: f32,
+    pub down_mbps: f64,
+    pub up_mbps: f64,
+    pub ping_ms: Option<f64>,
+    pub ping_min_ms: Option<f64>,
+    pub ping_max_ms: Option<f64>,
+    pub down_loaded_ms: Option<f64>,
+    pub up_loaded_ms: Option<f64>,
+    pub loss_source: Option<String>,
+    pub down_samples: Vec<f32>,
+    pub up_samples: Vec<f32>,
+
+    // Diagnostics state
+    pub doctor_report: Option<DoctorReport>,
+    pub doctor_running: bool,
 
     // Pro iPerf3 parameters
     pub direction_idx: usize,
@@ -198,6 +259,12 @@ impl AppState {
             AppHistory::default()
         };
         let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+        let servers = builtin_servers();
+        let selected_server_idx = servers
+            .iter()
+            .position(|s| s.id == history.last_server_id)
+            .unwrap_or(0);
+        let std_preset = SIZE_PRESETS[1];
 
         Self {
             app_handle: None,
@@ -205,6 +272,7 @@ impl AppState {
             active_cancel: None,
             persist_history,
             dark_mode: history.dark_mode,
+            privacy_mode: history.privacy_mode,
             host: make_edit(&history.last_host),
             port: make_edit(&history.last_port.to_string()),
             history,
@@ -212,8 +280,30 @@ impl AppState {
             tab: NavTab::Monitor,
             graph_mode: false,
             chart_hover: None,
-            is_server: false,
+            mode: AppMode::Internet,
             active_preset: Some(Preset::MaxSpeed),
+            servers,
+            selected_server_idx,
+            internet_preset_idx: 1,
+            internet_duration: make_edit(&std_preset.duration_secs.to_string()),
+            internet_streams: TextEdit::default(),
+            internet_max_mb: make_edit(&(std_preset.down_bytes / 1_000_000).to_string()),
+            expected_edge: TextEdit::default(),
+            net_meta: NetworkMeta::default(),
+            internet_phase: InternetPhase::Idle,
+            internet_progress: 0.0,
+            down_mbps: 0.0,
+            up_mbps: 0.0,
+            ping_ms: None,
+            ping_min_ms: None,
+            ping_max_ms: None,
+            down_loaded_ms: None,
+            up_loaded_ms: None,
+            loss_source: None,
+            down_samples: Vec::new(),
+            up_samples: Vec::new(),
+            doctor_report: None,
+            doctor_running: false,
             direction_idx: 1,
             protocol_idx: 0,
             stop_mode_idx: 0,
@@ -254,9 +344,136 @@ impl AppState {
         }
     }
 
+    pub fn spawn_startup_tasks(&self) {
+        let Some(handle) = self.app_handle.clone() else {
+            return;
+        };
+        let rt_handle = self.tokio_rt.handle().clone();
+        let h_meta = handle.clone();
+        rt_handle.spawn(async move {
+            if let Ok(meta) = tokio::task::spawn_blocking(fetch_network_meta).await {
+                h_meta.update(move |s, _| {
+                    s.net_meta = meta;
+                });
+            }
+        });
+        let h_srv = handle;
+        rt_handle.spawn(async move {
+            if let Ok(catalog) = tokio::task::spawn_blocking(|| {
+                load_server_catalog(&default_servers_cache_path(), true)
+            })
+            .await
+            {
+                h_srv.update(move |s, _| {
+                    let cur_id = s.selected_server().id.clone();
+                    s.servers = catalog;
+                    s.selected_server_idx = s
+                        .servers
+                        .iter()
+                        .position(|srv| srv.id == cur_id)
+                        .unwrap_or(0);
+                });
+            }
+        });
+    }
+
+    pub fn selected_server(&self) -> &ServerSpec {
+        &self.servers[self.selected_server_idx.min(self.servers.len().saturating_sub(1))]
+    }
+
+    pub fn visible_meta(&self) -> NetworkMeta {
+        if self.privacy_mode {
+            self.net_meta.redacted()
+        } else {
+            self.net_meta.clone()
+        }
+    }
+
+    pub fn build_internet_options(&self) -> InternetOptions {
+        let preset = SIZE_PRESETS[self.internet_preset_idx.min(SIZE_PRESETS.len() - 1)];
+        let duration_secs = self
+            .internet_duration
+            .text
+            .trim()
+            .parse::<u64>()
+            .unwrap_or(preset.duration_secs)
+            .clamp(2, 60);
+        let streams = self
+            .internet_streams
+            .text
+            .trim()
+            .parse::<usize>()
+            .ok()
+            .map(|n| n.clamp(1, 16));
+        let cap_mb = self
+            .internet_max_mb
+            .text
+            .trim()
+            .parse::<u64>()
+            .unwrap_or(preset.down_bytes / 1_000_000)
+            .clamp(10, 10_000);
+        InternetOptions {
+            duration_secs,
+            streams,
+            max_down_bytes: cap_mb * 1_000_000,
+            max_up_bytes: (cap_mb / 2).max(10) * 1_000_000,
+        }
+    }
+
+    pub fn apply_internet_preset(&mut self, idx: usize) {
+        if self.status.is_active() {
+            return;
+        }
+        let idx = idx.min(SIZE_PRESETS.len() - 1);
+        let p = SIZE_PRESETS[idx];
+        self.internet_preset_idx = idx;
+        set_edit(&mut self.internet_duration, &p.duration_secs.to_string());
+        set_edit(&mut self.internet_max_mb, &(p.down_bytes / 1_000_000).to_string());
+        self.error_banner = None;
+    }
+
+    pub fn select_server(&mut self, idx: usize) {
+        if self.status.is_active() || idx >= self.servers.len() {
+            return;
+        }
+        self.selected_server_idx = idx;
+        let id = self.servers[idx].id.clone();
+        if self.persist_history {
+            self.history.last_server_id = id;
+            self.history.save();
+        }
+    }
+
+    pub fn toggle_privacy(&mut self) {
+        self.privacy_mode = !self.privacy_mode;
+        if self.persist_history {
+            self.history.privacy_mode = self.privacy_mode;
+            self.history.save();
+        }
+    }
+
+    pub fn run_doctor(&mut self) {
+        if self.doctor_running {
+            return;
+        }
+        let Some(handle) = self.app_handle.clone() else {
+            return;
+        };
+        self.doctor_running = true;
+        self.tokio_rt.handle().spawn(async move {
+            let rep = tokio::task::spawn_blocking(|| run_diagnostics(false)).await;
+            handle.update(move |s, _| {
+                s.doctor_running = false;
+                if let Ok(r) = rep {
+                    s.doctor_report = Some(r);
+                }
+            });
+        });
+    }
+
     pub fn build_config(&self) -> TestConfig {
         let port = self.port.text.trim().parse::<u16>().unwrap_or(5201);
-        let mode = if self.is_server {
+        let mode = if self.mode == AppMode::Server {
             Mode::Server {
                 one_off: self.server_one_off,
             }
@@ -319,6 +536,13 @@ impl AppState {
     }
 
     pub fn direction_label(&self) -> &'static str {
+        if self.mode == AppMode::Internet {
+            return match self.internet_phase {
+                InternetPhase::Latency => "Latency",
+                InternetPhase::Upload => "Upload",
+                _ => "Download",
+            };
+        }
         match self.direction_idx {
             0 => "Upload",
             1 => "Download",
@@ -334,18 +558,37 @@ impl AppState {
         }
     }
 
+    pub fn bufferbloat(&self) -> &'static str {
+        match self.ping_ms {
+            Some(idle) => bufferbloat_grade(idle, self.down_loaded_ms.or(self.up_loaded_ms)),
+            None => "—",
+        }
+    }
+
     /// Signature telemetry strip line shown above the stage.
     pub fn telemetry_summary_line(&self) -> String {
+        if self.mode == AppMode::Internet {
+            let meta = self.visible_meta();
+            let mut parts = vec![meta.isp_display(), meta.colo_display, meta.iface_summary];
+            if !meta.vpn_name.is_empty() {
+                parts.push(format!("VPN: {}", meta.vpn_name));
+            }
+            return parts.join(" · ");
+        }
         let port = self.port.text.trim();
         let port = if port.is_empty() { "5201" } else { port };
-        if self.is_server {
+        if self.mode == AppMode::Server {
             let mode = if self.server_one_off { "One-off" } else { "Continuous" };
             format!("Server · {mode} · Port {port}")
         } else {
             let streams = self.parallel_streams.text.trim().parse::<u8>().unwrap_or(1);
             let s_word = if streams == 1 { "stream" } else { "streams" };
-            let host = self.host.text.trim();
-            let host = if host.is_empty() { "no host" } else { host };
+            let host = if self.privacy_mode {
+                "redacted"
+            } else {
+                let h = self.host.text.trim();
+                if h.is_empty() { "no host" } else { h }
+            };
             format!(
                 "{} · {} · {streams} {s_word} · {host}:{port}",
                 self.protocol_short(),
@@ -427,6 +670,11 @@ impl AppState {
             return;
         }
 
+        if self.mode == AppMode::Internet {
+            self.start_internet_test();
+            return;
+        }
+
         let cfg = self.build_config();
         if let Err(err) = cfg.validate() {
             self.status = RunStatus::Error;
@@ -467,7 +715,7 @@ impl AppState {
 
         let args = cfg.to_cli_args();
         self.active_run_cfg = Some(cfg.clone());
-        self.status = if self.is_server {
+        self.status = if self.mode == AppMode::Server {
             RunStatus::Listening
         } else {
             RunStatus::Running
@@ -482,7 +730,7 @@ impl AppState {
         self.last_report = None;
         self.error_banner = None;
         self.logs.clear();
-        self.status_message = if self.is_server {
+        self.status_message = if self.mode == AppMode::Server {
             format!("Listening on port {}", cfg.port)
         } else {
             "Streaming telemetry".into()
@@ -512,7 +760,6 @@ impl AppState {
         self.active_cancel = Some(token.clone());
 
         let Some(handle) = self.app_handle.clone() else {
-            // Headless unit test without window handle: stay cleanly ready.
             return;
         };
 
@@ -548,6 +795,187 @@ impl AppState {
                 }
             }
         });
+    }
+
+    fn start_internet_test(&mut self) {
+        let server = self.selected_server().clone();
+        let opts = self.build_internet_options();
+        self.status = RunStatus::Running;
+        self.internet_phase = InternetPhase::Latency;
+        self.internet_progress = 0.04;
+        self.live_mbps = 0.0;
+        self.avg_mbps = 0.0;
+        self.peak_mbps = 0.0;
+        self.down_mbps = 0.0;
+        self.up_mbps = 0.0;
+        self.ping_ms = None;
+        self.ping_min_ms = None;
+        self.ping_max_ms = None;
+        self.down_loaded_ms = None;
+        self.up_loaded_ms = None;
+        self.jitter_ms = None;
+        self.loss_percent = None;
+        self.loss_source = None;
+        self.down_samples.clear();
+        self.up_samples.clear();
+        self.sample_labels.clear();
+        self.chart_hover = None;
+        self.last_report = None;
+        self.error_banner = None;
+        self.logs.clear();
+        self.status_message = "Preparing internet speed test".into();
+
+        let token = CancellationToken::new();
+        self.active_cancel = Some(token.clone());
+
+        let Some(handle) = self.app_handle.clone() else {
+            return;
+        };
+
+        let (ev_tx, mut ev_rx) = mpsc::channel::<InternetEvent>(128);
+        let rt_handle = self.tokio_rt.handle().clone();
+        rt_handle.spawn(run_internet_test(server, opts, ev_tx, token));
+        rt_handle.spawn(async move {
+            while let Some(ev) = ev_rx.recv().await {
+                let done = matches!(ev, InternetEvent::Complete(_) | InternetEvent::Error(_));
+                handle.update(move |s, _| s.apply_internet_event(ev));
+                if done {
+                    break;
+                }
+            }
+        });
+    }
+
+    pub fn apply_internet_event(&mut self, ev: InternetEvent) {
+        match ev {
+            InternetEvent::Meta(meta) => {
+                self.net_meta = meta;
+            }
+            InternetEvent::Phase(phase, progress, msg) => {
+                self.internet_phase = phase;
+                self.internet_progress = progress;
+                self.status_message = msg;
+            }
+            InternetEvent::Latency {
+                ping_ms,
+                min_ms,
+                max_ms,
+                jitter_ms,
+                loss_pct,
+                loss_source,
+            } => {
+                self.ping_ms = Some(ping_ms);
+                self.ping_min_ms = Some(min_ms);
+                self.ping_max_ms = Some(max_ms);
+                self.jitter_ms = Some(jitter_ms);
+                self.loss_percent = Some(loss_pct);
+                self.loss_source = Some(loss_source);
+                self.verdict = build_verdict(None, Some(jitter_ms), Some(loss_pct));
+            }
+            InternetEvent::DownloadTick {
+                mbps,
+                inst_mbps,
+                progress,
+                loaded_ms,
+            } => {
+                self.live_mbps = mbps;
+                self.down_mbps = mbps;
+                if mbps > self.peak_mbps {
+                    self.peak_mbps = mbps;
+                }
+                self.internet_progress = progress;
+                if loaded_ms.is_some() {
+                    self.down_loaded_ms = loaded_ms;
+                }
+                self.down_samples.push(inst_mbps as f32);
+                self.sample_labels.push(format!("{:.1}s", self.down_samples.len() as f32 * 0.12));
+            }
+            InternetEvent::UploadTick {
+                mbps,
+                inst_mbps,
+                progress,
+                loaded_ms,
+            } => {
+                self.live_mbps = mbps;
+                self.up_mbps = mbps;
+                if mbps > self.peak_mbps {
+                    self.peak_mbps = mbps;
+                }
+                self.internet_progress = progress;
+                if loaded_ms.is_some() {
+                    self.up_loaded_ms = loaded_ms;
+                }
+                self.up_samples.push(inst_mbps as f32);
+            }
+            InternetEvent::Log(line) => self.push_log(line),
+            InternetEvent::Complete(res) => {
+                self.active_cancel = None;
+                self.status = RunStatus::Complete;
+                self.internet_phase = InternetPhase::Done;
+                self.internet_progress = 1.0;
+                self.net_meta = res.meta.clone();
+                self.down_mbps = res.down_mbps;
+                self.up_mbps = res.up_mbps;
+                self.live_mbps = res.down_mbps;
+                self.avg_mbps = res.down_mbps;
+                self.peak_mbps = res
+                    .down_samples
+                    .iter()
+                    .copied()
+                    .fold(res.down_mbps, f64::max);
+                self.ping_ms = Some(res.ping_ms);
+                self.ping_min_ms = Some(res.ping_min_ms);
+                self.ping_max_ms = Some(res.ping_max_ms);
+                self.jitter_ms = Some(res.jitter_ms);
+                self.loss_percent = Some(res.packet_loss_pct);
+                self.loss_source = Some(res.loss_source.clone());
+                self.down_loaded_ms = res.down_loaded_ms;
+                self.up_loaded_ms = res.up_loaded_ms;
+                self.down_samples = res.down_samples.iter().map(|&v| v as f32).collect();
+                self.up_samples = res.up_samples.iter().map(|&v| v as f32).collect();
+                self.sample_labels = (1..=self.down_samples.len())
+                    .map(|i| format!("{:.1}s", i as f32 * 0.12))
+                    .collect();
+                self.verdict = build_verdict(None, Some(res.jitter_ms), Some(res.packet_loss_pct));
+                self.status_message = self.verdict.summary_line.clone();
+
+                let exp = self.expected_edge.text.trim();
+                if !exp.is_empty() && !res.meta.colo_code.eq_ignore_ascii_case(exp) {
+                    let got = if self.privacy_mode { "redacted" } else { res.meta.colo_code.as_str() };
+                    self.push_log(format!("warning: expected edge {}, got {got}", exp.to_ascii_uppercase()));
+                }
+
+                let report = SessionReport::from_internet_result(&res, self.privacy_mode);
+                let run = RunRecord {
+                    timestamp_unix: report.timestamp_unix,
+                    host: res.server_name,
+                    port: 443,
+                    protocol: "Internet".into(),
+                    avg_mbps: res.down_mbps,
+                    peak_mbps: self.peak_mbps,
+                    health_label: report.health_label.clone(),
+                    upload_mbps: Some(res.up_mbps),
+                    ping_ms: Some(res.ping_ms),
+                    down_loaded_ms: res.down_loaded_ms,
+                    up_loaded_ms: res.up_loaded_ms,
+                };
+                if self.persist_history {
+                    self.history.record_run(run);
+                } else {
+                    self.history.runs.insert(0, run);
+                    self.history.runs.truncate(30);
+                }
+                self.last_report = Some(report);
+            }
+            InternetEvent::Error(err) => {
+                self.active_cancel = None;
+                self.status = RunStatus::Error;
+                self.internet_phase = InternetPhase::Error;
+                self.error_banner = Some(err.clone());
+                self.status_message = err.clone();
+                self.push_log(format!("error: {err}"));
+            }
+        }
     }
 
     pub fn apply_telemetry(&mut self, msg: TelemetryMsg) {
@@ -629,6 +1057,10 @@ impl AppState {
                         avg_mbps: report.avg_mbps,
                         peak_mbps: report.peak_mbps,
                         health_label: report.health_label.clone(),
+                        upload_mbps: None,
+                        ping_ms: None,
+                        down_loaded_ms: None,
+                        up_loaded_ms: None,
                     };
                     if self.persist_history {
                         self.history.record_run(run);

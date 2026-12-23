@@ -1,8 +1,11 @@
 pub mod auth;
 pub mod config;
+pub mod doctor;
 pub mod engine;
 pub mod health;
 pub mod history;
+pub mod internet;
 pub mod parser;
 pub mod report;
 pub mod runner;
+pub mod servers;
