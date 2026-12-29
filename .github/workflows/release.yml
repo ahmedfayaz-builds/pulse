@@ -34,6 +34,13 @@ jobs:
             cli_bin: target/universal-apple-darwin/release/pulse-cli
             universal_mac: true
     runs-on: ${{ matrix.os }}
+    env:
+      # Windows signing turns on once the SignPath token secret and
+      # organization variable exist. Without them, releases stay unsigned.
+      SIGNPATH_ENABLED: ${{ secrets.SIGNPATH_API_TOKEN != '' && vars.SIGNPATH_ORGANIZATION_ID != '' }}
+      # Tags get the real certificate. Manual runs use SignPath's test
+      # certificate so the pipeline can be tried without a release.
+      SIGNPATH_POLICY: ${{ startsWith(github.ref, 'refs/tags/v') && 'release-signing' || 'test-signing' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -72,6 +79,56 @@ jobs:
           cp "${{ matrix.ui_bin }}" "${{ matrix.ui_artifact }}"
           cp "${{ matrix.cli_bin }}" "${{ matrix.cli_artifact }}"
 
+      - name: Read version
+        id: version
+        shell: bash
+        run: |
+          version=$(cargo pkgid -p pulse-ui | sed 's/.*[#@]//')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" == refs/tags/v* && "${GITHUB_REF#refs/tags/v}" != "$version" ]]; then
+            echo "::error::Tag ${GITHUB_REF#refs/tags/} does not match crate version $version"
+            exit 1
+          fi
+
+      - name: Upload unsigned Windows binaries for signing
+        id: upload-unsigned
+        if: runner.os == 'Windows' && env.SIGNPATH_ENABLED == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: pulse-windows-unsigned
+          path: |
+            ${{ matrix.ui_artifact }}
+            ${{ matrix.cli_artifact }}
+          if-no-files-found: error
+
+      - name: Sign Windows binaries with SignPath
+        if: runner.os == 'Windows' && env.SIGNPATH_ENABLED == 'true'
+        uses: signpath/github-action-submit-signing-request@f6fab66967157cd0cb21458b70a4dcf0d0c273eb # v3.3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'pulse' }}
+          signing-policy-slug: ${{ env.SIGNPATH_POLICY }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG || 'initial' }}
+          github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+          parameters: |
+            version: "${{ steps.version.outputs.version }}"
+          wait-for-completion: true
+          # Release signing waits for a manual approval in SignPath.
+          wait-for-completion-timeout-in-seconds: 10800
+          output-artifact-directory: signed
+
+      - name: Use signed Windows binaries
+        if: runner.os == 'Windows' && env.SIGNPATH_ENABLED == 'true'
+        shell: pwsh
+        run: |
+          $files = @('${{ matrix.ui_artifact }}', '${{ matrix.cli_artifact }}')
+          foreach ($f in $files) {
+            if (-not (Test-Path "signed/$f")) { throw "SignPath did not return $f" }
+            Copy-Item "signed/$f" $f -Force
+          }
+          ./scripts/verify-windows-signature.ps1 -Files $files -RequireTrusted:($env:SIGNPATH_POLICY -eq 'release-signing')
+
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -88,6 +145,8 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: dist
+          # Only the final per-OS artifacts, never pulse-windows-unsigned.
+          pattern: pulse-*-latest
           merge-multiple: true
 
       - name: Create GitHub Release

@@ -51,7 +51,12 @@ Release binaries are written to `target/release/pulse-ui` and `target/release/pu
 ## Documentation
 
 - [Architecture](docs/architecture.md) — Workspace layout, Internet and `iperf3` engines, diagnostics, CLI, and Rune UI bridge.
+- [Code signing](docs/code-signing.md) — How Windows releases are signed, and the code signing policy.
 - [Protocol & Metrics](docs/protocol-and-metrics.md) — TCP vs UDP metrics, health thresholds, export formats, and local history storage.
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org). Team roles and the privacy policy are in [docs/code-signing.md](docs/code-signing.md#code-signing-policy).
 
 ## License
 
