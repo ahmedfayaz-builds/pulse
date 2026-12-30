@@ -59,7 +59,7 @@
     </Application>
 
     <!-- Command-line tool: no Start menu entry, run as "pulse-cli" in a terminal. -->
-    <Application Id="PulseCli" Executable="pulse-cli.exe" EntryPoint="Windows.FullTrustApplication">
+    <Application Id="PulseCli" Executable="pulse-cli.exe" EntryPoint="Windows.FullTrustApplication" desktop4:SupportsMultipleInstances="true">
       <uap:VisualElements
         DisplayName="Pulse CLI"
         Description="Pulse command-line speed tester"
