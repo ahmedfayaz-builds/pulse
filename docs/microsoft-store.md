@@ -11,9 +11,9 @@ What the package gives people:
 - **Pulse** in the Start menu, also started by typing `pulse` in Run or a terminal.
 - **`pulse-cli`** in any terminal, through an app execution alias. It has no
   Start menu entry.
-- Settings and history in `%LOCALAPPDATA%\Pulse`, as before. Windows keeps a
-  Store install's copy in the package's own data folder and removes it on
-  uninstall.
+- Settings and history in `%LOCALAPPDATA%\Pulse`, as before. Windows usually
+  redirects a Store install's new files there into the package's own data
+  folder, which is removed on uninstall.
 
 ## Files
 
