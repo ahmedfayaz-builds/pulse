@@ -1,5 +1,7 @@
 name: Microsoft Store package
 
+# A v* tag builds the Store package and, once automatic submission is set up
+# (see docs/microsoft-store.md), sends it to the Store for certification.
 on:
   push:
     tags:
@@ -25,6 +27,10 @@ jobs:
       STORE_PUBLISHER_DISPLAY_NAME: ${{ vars.STORE_PUBLISHER_DISPLAY_NAME }}
       # The app name you reserved in Partner Center, if it isn't just "Pulse".
       STORE_DISPLAY_NAME: ${{ vars.STORE_DISPLAY_NAME }}
+      # Automatic Store submission on v* tags. Needs the Store ID of a
+      # product that is already live, plus Partner Center API credentials.
+      STORE_PRODUCT_ID: ${{ vars.STORE_PRODUCT_ID }}
+      STORE_PUBLISH_ENABLED: ${{ vars.STORE_PRODUCT_ID != '' && secrets.AZURE_AD_APPLICATION_SECRET != '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -46,3 +52,24 @@ jobs:
           name: ${{ steps.msix.outputs.test_build == 'true' && 'pulse-msix-test' || 'pulse-msix-store' }}
           path: ${{ steps.msix.outputs.msix }}
           if-no-files-found: error
+
+      - name: Set up Microsoft Store CLI
+        if: startsWith(github.ref, 'refs/tags/v') && env.STORE_PUBLISH_ENABLED == 'true'
+        uses: microsoft/microsoft-store-apppublisher@cc9910a8d59f2eb55cbb83df0a3800cf3b5300e0 # v1.4
+
+      - name: Submit to the Microsoft Store
+        if: startsWith(github.ref, 'refs/tags/v') && env.STORE_PUBLISH_ENABLED == 'true'
+        shell: pwsh
+        env:
+          AZURE_AD_TENANT_ID: ${{ secrets.AZURE_AD_TENANT_ID }}
+          SELLER_ID: ${{ secrets.SELLER_ID }}
+          AZURE_AD_APPLICATION_CLIENT_ID: ${{ secrets.AZURE_AD_APPLICATION_CLIENT_ID }}
+          AZURE_AD_APPLICATION_SECRET: ${{ secrets.AZURE_AD_APPLICATION_SECRET }}
+          MSIX_PATH: ${{ steps.msix.outputs.msix }}
+        run: |
+          msstore reconfigure --tenantId $env:AZURE_AD_TENANT_ID --sellerId $env:SELLER_ID --clientId $env:AZURE_AD_APPLICATION_CLIENT_ID --clientSecret $env:AZURE_AD_APPLICATION_SECRET
+          if ($LASTEXITCODE -ne 0) { throw 'msstore reconfigure failed' }
+          # Replaces any pending draft with a new submission built from the
+          # last published one, uploads this package and sends it to certification.
+          msstore publish $env:MSIX_PATH -id $env:STORE_PRODUCT_ID
+          if ($LASTEXITCODE -ne 0) { throw 'msstore publish failed' }

@@ -62,6 +62,30 @@ What the package gives people:
 8. **Submit for certification.** Once it's live, copy the Store ID from
    Product identity so the apps page can link to it.
 
+## Automatic Store updates
+
+After the first submission is live, every `v*` tag can send the new package
+to the Store for certification by itself. Microsoft's Store CLI only updates
+an app that is already published, so the first release above stays manual.
+
+One-time setup (your account only):
+
+1. In Partner Center, open Account settings > Tenants and associate a
+   Microsoft Entra ID tenant (or create one there).
+2. In that tenant, register an app (Entra admin center > App registrations)
+   and create a client secret for it.
+3. In Partner Center, User management > Microsoft Entra applications, add
+   that app and give it the **Manager** role.
+4. In GitHub, add these repository secrets: `AZURE_AD_TENANT_ID`,
+   `SELLER_ID` (Partner Center > Account settings > Identifiers),
+   `AZURE_AD_APPLICATION_CLIENT_ID` and `AZURE_AD_APPLICATION_SECRET`.
+5. Add the repository variable `STORE_PRODUCT_ID` with Pulse's Store ID.
+
+From then on, tagging `v1.0.1` (with the crate version bumped to match)
+builds the package and submits it. Certification still takes Microsoft's
+usual time, and the Store listing text keeps whatever is in Partner Center.
+The client secret expires on the date you pick, so renew it before then.
+
 ## Store listing draft
 
 **Product name:** Pulse
