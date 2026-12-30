@@ -1,0 +1,48 @@
+name: Microsoft Store package
+
+on:
+  push:
+    tags:
+      - "v*"
+  pull_request:
+    branches: [main]
+    paths:
+      - "packaging/msix/**"
+      - ".github/workflows/store.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  msix:
+    runs-on: windows-latest
+    env:
+      # From Partner Center > Pulse > Product identity. Set them as repository
+      # variables (not secrets). Without them, a test package is built.
+      STORE_IDENTITY_NAME: ${{ vars.STORE_IDENTITY_NAME }}
+      STORE_PUBLISHER: ${{ vars.STORE_PUBLISHER }}
+      STORE_PUBLISHER_DISPLAY_NAME: ${{ vars.STORE_PUBLISHER_DISPLAY_NAME }}
+      # The app name you reserved in Partner Center, if it isn't just "Pulse".
+      STORE_DISPLAY_NAME: ${{ vars.STORE_DISPLAY_NAME }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build release binaries
+        run: cargo build --release -p pulse-ui -p pulse-cli
+
+      - name: Build MSIX
+        id: msix
+        shell: pwsh
+        run: |
+          $forStore = $env:GITHUB_REF -like 'refs/tags/v*'
+          ./packaging/msix/build-msix.ps1 -ForStore:$forStore
+
+      - name: Upload MSIX
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.msix.outputs.test_build == 'true' && 'pulse-msix-test' || 'pulse-msix-store' }}
+          path: ${{ steps.msix.outputs.msix }}
+          if-no-files-found: error
