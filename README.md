@@ -51,6 +51,7 @@ Release binaries are written to `target/release/pulse-ui` and `target/release/pu
 ## Documentation
 
 - [Architecture](docs/architecture.md) — Workspace layout, Internet and `iperf3` engines, diagnostics, CLI, and Rune UI bridge.
+- [Microsoft Store](docs/microsoft-store.md) — Building the MSIX package and publishing Pulse in the Store.
 - [Protocol & Metrics](docs/protocol-and-metrics.md) — TCP vs UDP metrics, health thresholds, export formats, and local history storage.
 
 ## License

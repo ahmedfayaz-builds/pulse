@@ -100,7 +100,7 @@ fn seed_complete_internet(s: &mut AppState) {
             DoctorCheck {
                 name: "Runtime".into(),
                 status: DoctorStatus::Ok,
-                detail: "Pulse 0.2.0 · windows x86_64".into(),
+                detail: "Pulse 1.0.0 · windows x86_64".into(),
             },
             DoctorCheck {
                 name: "TLS".into(),
