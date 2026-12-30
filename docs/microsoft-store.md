@@ -36,8 +36,8 @@ What the package gives people:
    variables > Actions > Variables; these aren't secret):
    `STORE_IDENTITY_NAME`, `STORE_PUBLISHER`, `STORE_PUBLISHER_DISPLAY_NAME`,
    and `STORE_DISPLAY_NAME` if the reserved name isn't exactly "Pulse".
-4. **Set the version to 1.0.0 or higher.** The Store rejects a package whose
-   major version is 0, and Pulse is 0.2.0 today.
+4. **Keep the version at 1.0.0 or higher.** The Store rejects a package whose
+   major version is 0, which is why Pulse moved from 0.2.0 to 1.0.0.
 5. **Tag a release** (for example `v1.0.0`). Download the
    `pulse-msix-store` artifact from the "Microsoft Store package" run.
 6. **Optional test on your PC** before submitting: with Developer Mode on,
