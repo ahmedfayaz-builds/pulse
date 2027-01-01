@@ -124,6 +124,7 @@ pub struct Colors {
     pub tick: Color,
     pub primary_fill: Color,
     pub primary_ink: Color,
+    pub kofi: Color,
 }
 
 pub fn colors(dark: bool) -> Colors {
@@ -147,6 +148,7 @@ pub fn colors(dark: bool) -> Colors {
             tick: fg.alpha(0.28),
             primary_fill: fg,
             primary_ink: hex("#111214").unwrap(),
+            kofi: hex("#ff5e5b").unwrap(),
         }
     } else {
         let fg = hex("#171717").unwrap();
@@ -168,6 +170,7 @@ pub fn colors(dark: bool) -> Colors {
             tick: fg.alpha(0.26),
             primary_fill: fg,
             primary_ink: hex("#ffffff").unwrap(),
+            kofi: hex("#e04845").unwrap(),
         }
     }
 }
@@ -297,4 +300,16 @@ pub static REFRESH: Icon = Icon {
     name: "pulse-refresh",
     view: 24.0,
     body: r#"<path d="M21 12a9 9 0 1 1-2.64-6.36L21 8M21 3v5h-5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
+};
+
+pub static KOFI: Icon = Icon {
+    name: "pulse-kofi",
+    view: 24.0,
+    body: r#"<path d="M17 8h1a4 4 0 1 1 0 8h-1M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M10 12.2c-.8-.9-2.2-.8-2.8.2-.5.9-.2 2 .6 2.6L10 16.8l2.2-1.8c.8-.6 1.1-1.7.6-2.6-.6-1-2-1.1-2.8-.2Z" fill="currentColor" stroke="none"/>"#,
+};
+
+pub static EXTERNAL_LINK: Icon = Icon {
+    name: "pulse-external-link",
+    view: 24.0,
+    body: r#"<path d="M15 3h6v6M10 14L21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>"#,
 };

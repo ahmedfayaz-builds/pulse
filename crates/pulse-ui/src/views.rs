@@ -100,9 +100,66 @@ pub fn view(s: &AppState, cx: &mut Cx<AppState>) -> El {
                 .child(sidebar(s, &k, c))
                 .child(el().w(1.0).h_full().fill(c.hairline))
                 .child(main_content(s, &k, c, &mut layer)),
-        );
+        )
+        .child(hairline(c.hairline).w_full())
+        .child(footer_bar(&k, c));
 
     root(body, layer)
+}
+
+fn footer_bar(k: &Kit, c: Colors) -> El {
+    let kofi_link = row()
+        .key("footer-kofi")
+        .role("link")
+        .label("Support on Ko-fi")
+        .help("Support on Ko-fi")
+        .focusable(true)
+        .h(24.0)
+        .px(6.0)
+        .radius(6.0)
+        .center()
+        .hover_fill(c.text.alpha(0.06))
+        .cursor(rune::Cursor::Pointer)
+        .on_press(|_: &mut AppState, tx: &mut Tx| {
+            let _ = tx.open_url("https://ko-fi.com/F7J22B3NTP");
+        })
+        .child(icon(&theme::KOFI, 15.0).color(c.kofi));
+
+    let site_link = row()
+        .key("footer-site")
+        .role("link")
+        .label("ahmedfayaz.com")
+        .help("Visit ahmedfayaz.com")
+        .focusable(true)
+        .h(24.0)
+        .px(6.0)
+        .gap(6.0)
+        .radius(6.0)
+        .center_y()
+        .hover_fill(c.text.alpha(0.06))
+        .cursor(rune::Cursor::Pointer)
+        .on_press(|_: &mut AppState, tx: &mut Tx| {
+            let _ = tx.open_url("https://ahmedfayaz.com");
+        })
+        .child(
+            text("ahmedfayaz.com")
+                .font(ui_style(k, 12.0, 400.0))
+                .color(c.text_secondary)
+                .single_line(),
+        )
+        .child(icon(&theme::EXTERNAL_LINK, 13.0).color(c.text_muted));
+
+    row()
+        .key("footer-bar")
+        .w_full()
+        .h(32.0)
+        .px(16.0)
+        .center_y()
+        .gap(12.0)
+        .fill(c.rail_bg)
+        .child(spacer())
+        .child(kofi_link)
+        .child(site_link)
 }
 
 fn top_bar(s: &AppState, k: &Kit, c: Colors, dark: bool, layer: &mut Vec<El>) -> El {

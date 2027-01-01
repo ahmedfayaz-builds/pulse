@@ -395,6 +395,8 @@ mod tests {
         rt.state.toggle_privacy();
         assert!(rt.state.privacy_mode);
         assert!(rt.state.telemetry_summary_line().contains("redacted"));
+        assert!(rt.find("footer-kofi").is_some());
+        assert!(rt.find("footer-site").is_some());
     }
 
     #[test]
